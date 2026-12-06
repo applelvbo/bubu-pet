@@ -91,13 +91,15 @@ public class PetService extends Service {
     private final SensorEventListener tiltListener = new SensorEventListener() {
         @Override public void onSensorChanged(SensorEvent e) {
             float ax = e.values[0], ay = e.values[1];
-            /* 竖屏 ax 就是左右倾；横屏时屏幕转了，左右方向跟着换到另一根轴上 */
+            /* 竖屏就是左右倾；横屏时屏幕转了，左右方向跟着换到另一根轴上。
+               注意整体取反：实测手机往右歪时 ax 是正数，可那样卜卜该往右走，
+               而原始值是反的——所以这里一律先翻个方向（真机已验证过一次）。 */
             float g;
             switch (screenRotation()) {
-                case android.view.Surface.ROTATION_90:  g = -ay; break;
-                case android.view.Surface.ROTATION_180: g = -ax; break;
-                case android.view.Surface.ROTATION_270: g =  ay; break;
-                default: g = ax; break;
+                case android.view.Surface.ROTATION_90:  g =  ay; break;
+                case android.view.Surface.ROTATION_180: g =  ax; break;
+                case android.view.Surface.ROTATION_270: g = -ay; break;
+                default: g = -ax; break;
             }
             float raw = Math.max(-1f, Math.min(1f, g / 9.81f));
             /* 低通一下：手拿着手机总会抖，原样喂给物理会变成「卜卜抽搐」；
@@ -918,8 +920,8 @@ public class PetService extends Service {
         private static final boolean DBG = true;          // logcat -s BUBUG 看轨迹
 
         /* 陀螺仪推着走：歪得越狠推得越猛，配一点阻尼就变成「越斜越快、回正慢慢停」 */
-        private static final float TILT_ACC = 5200f;      // 满格倾角时的加速度 px/s²
-        private static final float TILT_VMAX = 1500f;     // 最高速度（约 1 秒横穿一屏）
+        private static final float TILT_ACC = 6800f;      // 满格倾角时的加速度 px/s²（快了约 3 成）
+        private static final float TILT_VMAX = 1800f;     // 最高速度（约 0.7 秒横穿一屏）
         private static final float TILT_DRAG = 5f;        // 阻尼，倾斜时形成匀速
         private static final float TILT_DEAD = 0.10f;     // 死区：拿在手里的小晃动不算
 
