@@ -37,10 +37,6 @@ public final class UpdateChecker {
     private static final ExecutorService POOL = Executors.newSingleThreadExecutor();
     private static final Object LOCK = new Object();
     private static boolean fetching = false;
-    /** 刚跑完的那次检测有没有真连上网、真拿到清单（断网 / 服务器挂了就 false，不记账） */
-    private static volatile boolean lastFresh = false;
-    /** 联网失败后隔多久再试：离线时别每次打开都白等 6 秒超时 */
-    private static final long RETRY_MS = 30 * 60 * 1000L;
     // 检测在飞时排队的回调 + 常驻监听者：检测完成后统一用最新结论回，避免有人拿到旧缓存
     private static final java.util.ArrayList<Callback> PENDING = new java.util.ArrayList<>();
     private static final java.util.ArrayList<Callback> LISTENERS = new java.util.ArrayList<>();
@@ -151,7 +147,6 @@ public final class UpdateChecker {
         }
         POOL.execute(() -> {
             final String ch = channel(app);
-            boolean ok = false;
             try {
                 String body = fetchManifest(ch);
                 JSONObject o = new JSONObject(body);
@@ -165,13 +160,11 @@ public final class UpdateChecker {
                 o.put("at", System.currentTimeMillis());
                 app.getSharedPreferences("pet", Context.MODE_PRIVATE)
                         .edit().putString(cacheKey(app), o.toString()).apply();
-                ok = true;
                 android.util.Log.i("BubuUpdate", "ok channel=" + ch + " code=" + o.optInt("versionCode"));
             } catch (Exception ignored) {
                 // 网络挂了就保留上次缓存，不覆盖
                 android.util.Log.w("BubuUpdate", "check failed (" + ch + "): " + ignored);
             }
-            lastFresh = ok;
             // 拿一次最新结论，统一回给：发起方 + 排队方 + 常驻监听者（卜卜气泡）
             final String result = resultJson(app);
             java.util.ArrayList<Callback> toCall = new java.util.ArrayList<>();
@@ -192,71 +185,6 @@ public final class UpdateChecker {
      * 取清单：先走 raw 直链，不行再走 API 的 contents 接口。
      * raw 对新提交的文件会有几分钟的 404 缓存，API 是实时的，兜一层就不会「发了版用户查不到」。
      */
-    /* ---------------- 每天第一次打开时静默查一次 ---------------- */
-
-    /** 按通道分开记：「今天查过了」跟更新缓存一样，debug / release 各算各的 */
-    private static String dayKey(Context c) {
-        return "updateDay_" + channel(c);
-    }
-
-    /** 上次失败后「再试」的时刻。只在真失败后写，正在查的时候不挡人（否则同一秒进来的调用方只能拿到旧缓存） */
-    private static String retryKey(Context c) {
-        return "updateRetryAt_" + channel(c);
-    }
-
-    private static String today() {
-        return new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-                .format(new java.util.Date());
-    }
-
-    /** 今天已经查过了？ */
-    public static boolean checkedToday(Context c) {
-        return today().equals(c.getSharedPreferences("pet", Context.MODE_PRIVATE).getString(dayKey(c), ""));
-    }
-
-    /**
-     * 隐藏功能：每天第一次打开才真去联网查一次。
-     * 今天查过 → 直接把上次的结论回给你（一个字节网络请求都不发）；
-     * 查失败（没网 / Gitee 抽风）→ 不记账，过半小时再试，免得离线时每次打开都白等超时。
-     */
-    public static void dailyCheck(Context c, Callback cb) {
-        final Context app = c.getApplicationContext();
-        final SharedPreferences sp = app.getSharedPreferences("pet", Context.MODE_PRIVATE);
-        boolean done = checkedToday(app);
-        boolean waitRetry = System.currentTimeMillis() < sp.getLong(retryKey(app), 0);
-
-        if (done || waitRetry) {
-            android.util.Log.i("BubuUpdate", "daily skip, checkedToday=" + done + " waitRetry=" + waitRetry);
-            if (cb != null) {
-                final String r = resultJson(app);
-                POOL.execute(() -> cb.onResult(r));      // 统一走线程池，调用方不用操心线程
-            }
-            return;
-        }
-
-        // 正在查的话，check() 会把回调排队，等那次结果一起回——不会有人拿到旧缓存
-        check(app, json -> {
-            if (lastFresh) {
-                sp.edit().putString(dayKey(app), today()).remove(retryKey(app)).apply();  // 查到了才记「今天查过」
-            } else {
-                // 没网 / Gitee 抽风：半小时后再试，免得离线时每次打开都白等 6 秒
-                sp.edit().putLong(retryKey(app), System.currentTimeMillis() + RETRY_MS).apply();
-            }
-            android.util.Log.i("BubuUpdate", "daily done fresh=" + lastFresh);
-            if (cb != null) cb.onResult(json);
-        });
-    }
-
-    /** 手动点版本号：不管今天查没查都真联网，成功也顺手记成「今天查过了」 */
-    public static void checkNow(Context c, Callback cb) {
-        final Context app = c.getApplicationContext();
-        final SharedPreferences sp = app.getSharedPreferences("pet", Context.MODE_PRIVATE);
-        check(app, json -> {
-            if (lastFresh) sp.edit().putString(dayKey(app), today()).remove(retryKey(app)).apply();
-            if (cb != null) cb.onResult(json);
-        });
-    }
-
     /**
      * 取清单：先走 API 的 contents 接口（实时、无 CDN 缓存，发版即生效），
      * 不行再走 raw 直链兜底。

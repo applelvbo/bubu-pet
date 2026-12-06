@@ -288,8 +288,6 @@ public class PetService extends Service {
      * 数据本身有 1 小时缓存：缓存还新就直接用，不浪费一次请求；过期了才拉新的。
      */
     private void onScreenOn() {
-        // 每天第一次亮屏也顺手查一次更新（自节流：今天查过就一秒返回，不再联网）
-        UpdateChecker.dailyCheck(this, null);
         if (!weatherOn) return;
         String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
                 .format(new java.util.Date());
@@ -486,8 +484,7 @@ public class PetService extends Service {
         // 常驻监听：页面或其他地方发起的检测一完成，也用最新结论刷一次气泡，
         // 避免「页面按钮出来了、卜卜头顶却没提示，要收起再放出才出现」
         UpdateChecker.addListener(updateTipListener);
-        // 每天第一次起来才真联网：服务重启十次也不会弹十次，免得白耗电
-        UpdateChecker.dailyCheck(this, null);
+        UpdateChecker.check(this, null);
     }
 
     private void maybeShowTip(String json) {
