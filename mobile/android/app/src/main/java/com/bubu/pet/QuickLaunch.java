@@ -304,6 +304,21 @@ public final class QuickLaunch {
         }
     }
 
+    /** 单个应用的图标（设置页「长按快捷功能」行右侧那一格用）。
+        不读应用清单缓存：进程被划掉重开时清单还没建，靠它立刻要到真图标，
+        否则那一格会先退回默认胡萝卜，非等打开抽屉才补上。
+        包已经卸载了就返回空串，让页面继续用默认图标。 */
+    public static String iconFor(Context c, String pkg) {
+        if (pkg == null || pkg.isEmpty()) return "";
+        PackageManager pm = c.getPackageManager();
+        try {
+            pm.getApplicationInfo(pkg, 0);
+        } catch (Exception e) {
+            return "";
+        }
+        return iconDataUrl(pm, pkg);
+    }
+
     private static void addRow(PackageManager pm, JSONArray arr, String pkg, String label, boolean withIcon) {
         try {
             JSONObject o = new JSONObject();

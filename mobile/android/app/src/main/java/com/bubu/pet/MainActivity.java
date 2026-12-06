@@ -451,6 +451,12 @@ public class MainActivity extends BridgeActivity {
             QuickLaunch.set(MainActivity.this, kind, pkg);
         }
 
+        /** 只要当前选中那一个应用的图标（很轻）：进程刚重启、应用清单还没拉时用 */
+        @JavascriptInterface
+        public String quickIcon(String pkg) {
+            return QuickLaunch.iconFor(MainActivity.this, pkg);
+        }
+
         /** 锁屏有没有拿到设备管理授权 */
         @JavascriptInterface
         public boolean quickLockReady() {

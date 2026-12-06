@@ -1012,12 +1012,26 @@
     return { emoji: "🥕", color: "#ff9a4d" };
   }
 
+  const quickIconCache = {};      // pkg → data URI：避免每次重绘都过一遍 JNI 画图
+
   /** 画行右侧那块小图标 + 名字。应用优先用系统原图标 */
   function paintQuick() {
     let img = "";
-    if (quick.kind === "app" && quickApps) {
-      const a = quickApps.find((x) => x.pkg === quick.pkg);
-      if (a && a.img) img = a.img;
+    if (quick.kind === "app" && quick.pkg) {
+      if (quickApps) {
+        const a = quickApps.find((x) => x.pkg === quick.pkg);
+        if (a && a.img) img = a.img;
+      }
+      /* 应用清单要打开抽屉才拉。进程刚被划掉重开时 quickApps 还是空的，
+         这里直接问系统要这一个图标——否则行右侧会先退回默认胡萝卜，
+         看起来像是「选的应用丢了」。 */
+      if (!img && bridge && bridge.quickIcon) {
+        if (quickIconCache[quick.pkg] === undefined) {
+          try { quickIconCache[quick.pkg] = bridge.quickIcon(quick.pkg) || ""; }
+          catch (e) { quickIconCache[quick.pkg] = ""; }
+        }
+        img = quickIconCache[quick.pkg];
+      }
     }
     if (img) {
       qIco.innerHTML = '<img src="' + img + '" alt="">';
