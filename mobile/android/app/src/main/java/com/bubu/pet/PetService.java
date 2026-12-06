@@ -85,6 +85,7 @@ public class PetService extends Service {
     private boolean gyroOn = false;          // 用户开关
     private boolean sensorOn = false;        // 传感器当前是否注册着
     private boolean screenOff = false;       // 息屏时不收数据，省电
+    private boolean cheering = false;        // 正在放「应援」：这期间不理陀螺仪
     private float tiltNow = 0f;
     private float tiltLogged = 0f;
 
@@ -753,8 +754,26 @@ public class PetService extends Service {
         ui.post(() -> { if (web != null) web.evaluateJavascript(js, null); });
     }
 
+    /** 应援最后一拍结束就把陀螺仪收回来（网页报停是主路，这个是兜底：万一没报上也不会一直僵着） */
+    private final Runnable cheerEnd = () -> setCheeringPublic(false);
+    private static final long CHEER_MS = 3300;
+
     public void cheerNowPublic() {
-        ui.post(() -> { if (web != null) web.evaluateJavascript("window.cmdCheer && window.cmdCheer()", null); });
+        ui.post(() -> {
+            if (web == null) return;
+            setCheeringPublic(true);
+            ui.removeCallbacks(cheerEnd);
+            ui.postDelayed(cheerEnd, CHEER_MS);
+            web.evaluateJavascript("window.cmdCheer && window.cmdCheer()", null);
+        });
+    }
+
+    /** 应援开始 / 结束（网页那边放的，它自己报一声）：应援期间歪手机也不推着走 */
+    public void setCheeringPublic(boolean on) {
+        if (cheering == on) return;         // 网页和兜底定时器都会报，重复的不用再折腾一遍
+        cheering = on;
+        Log.d("BUBUG", "cheer=" + on);      // logcat -s BUBUG 看应援开没开、停没停
+        ui.post(() -> { if (host != null) host.setCheerBlock(on); });
     }
 
     public void angerNowPublic() {
@@ -959,6 +978,7 @@ public class PetService extends Service {
         /* --- 陀螺仪 --- */
         private float tilt;              // -1..1：正 = 手机往右歪 → 卜卜往右
         private boolean walking;         // 正被陀螺仪推着走（这段循环得一直转）
+        private boolean cheerBlock;      // 正在放应援：把倾斜当水平，别把它推走
         private int walkDir;             // 网页此刻的跑动方向：1 右 / -1 左 / 0 没跑
 
         /** 正在被拖 / 正在飞 / 正被陀螺仪推着走：这段时间不挂气泡 */
@@ -1053,7 +1073,16 @@ public class PetService extends Service {
          * 只有「站在地面上 + 没被两边吸住 + 没在拖 / 没在飞」才理它；
          * 其余情况直接吞掉——用户的原话：吸在两边的时候就不看陀螺仪了。
          */
+        /** 应援开始：松掉倾斜，让它自己减速站定（不硬刹，不然会像被拽住） */
+        void setCheerBlock(boolean on) {
+            cheerBlock = on;
+            if (!on) return;
+            tilt = 0f;
+            if (walking && !loopOn) pump();
+        }
+
         void setTilt(float t) {
+            if (cheerBlock) t = 0f;               // 应援中：手里再歪也当它是水平的
             if (Math.abs(t) < TILT_DEAD) t = 0f;
             tilt = t;
 
@@ -1408,6 +1437,12 @@ public class PetService extends Service {
 
     /* ---------------- 网页桥 ---------------- */
     public class Bridge {
+        /** 应援开始 / 结束（这个 WebView 自己放的，它报一声）：应援期间歪手机也不推着走 */
+        @JavascriptInterface
+        public void setCheering(boolean on) {
+            setCheeringPublic(on);
+        }
+
         @JavascriptInterface
         public void say(final String text) {
             showBubbleNow(text);

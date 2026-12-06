@@ -638,7 +638,7 @@
   const gyroSub = document.getElementById("gyro-sub");
   function paintGyro() {
     const on = gyro.classList.contains("on");
-    gyroSub.textContent = on ? "已开启 · 贴在两边时不动" : "倾斜手机，卜卜就左右走";
+    gyroSub.textContent = on ? "已开启，手动贴在两边时不动" : "倾斜手机，卜卜就左右走";
   }
   if (bridge && bridge.getGyroOn) {
     gyro.classList.toggle("on", !!bridge.getGyroOn());

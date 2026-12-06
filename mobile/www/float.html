@@ -505,12 +505,24 @@
     const ACTIONS = ["fidget", "tilt-l", "tilt-r", "tap", "cheer"];
     let actionTimer = 0;
 
+    /* 应援期间原生那边不该拿陀螺仪推着走：开 / 停都报一声（只报状态变化） */
+    let cheerOn = false;
+    function notifyCheer(on) {
+      if (cheerOn === !!on) return;
+      cheerOn = !!on;
+      try { if (bridge && bridge.setCheering) bridge.setCheering(cheerOn); } catch (e) { }
+    }
+
     function play(cls, ms) {
       ACTIONS.forEach((c) => pet.classList.remove(c));
+      notifyCheer(cls === "cheer");      // 应援被别的动作顶掉时，这里就顺手报停了
       void pet.offsetWidth;              // 强制回流，同一个动作连跑两次也能重播
       pet.classList.add(cls);
       clearTimeout(actionTimer);
-      actionTimer = setTimeout(() => pet.classList.remove(cls), ms);
+      actionTimer = setTimeout(() => {
+        pet.classList.remove(cls);
+        if (cls === "cheer") notifyCheer(false);
+      }, ms);
     }
 
     /* ---------- 应援：点亮两根荧光棒，跟着节拍点头 ---------- */
