@@ -11,6 +11,10 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
@@ -72,6 +76,42 @@ public class PetService extends Service {
     /** 卜卜还在飞的时候收到的天气文案：落地停稳后再挂出来 */
     private String pendingWeatherText = null;
     private android.content.BroadcastReceiver screenOnReceiver;
+
+    /* ---- 陀螺仪：拿在手里歪一歪，卜卜跟着左右走 ----
+       用加速度计的重力分量算倾斜（比真陀螺仪稳、也省电，用户嘴里说的「陀螺仪」就是这个体感）。
+       只在卜卜站在地面上、又没贴住左右两边时才响应；贴在边上（自动吸过去或手动放过去）一律不理。 */
+    private SensorManager sensorMgr;
+    private Sensor accelSensor;
+    private boolean gyroOn = false;          // 用户开关
+    private boolean sensorOn = false;        // 传感器当前是否注册着
+    private boolean screenOff = false;       // 息屏时不收数据，省电
+    private float tiltNow = 0f;
+    private float tiltLogged = 0f;
+
+    private final SensorEventListener tiltListener = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent e) {
+            float ax = e.values[0], ay = e.values[1];
+            /* 竖屏 ax 就是左右倾；横屏时屏幕转了，左右方向跟着换到另一根轴上 */
+            float g;
+            switch (screenRotation()) {
+                case android.view.Surface.ROTATION_90:  g = -ay; break;
+                case android.view.Surface.ROTATION_180: g = -ax; break;
+                case android.view.Surface.ROTATION_270: g =  ay; break;
+                default: g = ax; break;
+            }
+            float raw = Math.max(-1f, Math.min(1f, g / 9.81f));
+            /* 低通一下：手拿着手机总会抖，原样喂给物理会变成「卜卜抽搐」；
+               时间常数约 80ms，歪的动作跟得上，抖的噪点传不过去 */
+            tiltNow += (raw - tiltNow) * 0.22f;
+            if (Math.abs(tiltNow - tiltLogged) > 0.15f) {      // logcat -s BUBUG 看倾斜方向对不对
+                tiltLogged = tiltNow;
+                Log.d("BUBUG", "tilt=" + tiltNow + " raw=" + Math.round(ax) + "," + Math.round(ay)
+                        + " rot=" + screenRotation());
+            }
+            if (host != null) host.setTilt(tiltNow);
+        }
+        @Override public void onAccuracyChanged(Sensor s, int accuracy) { }
+    };
 
     @Override
     public void onCreate() {
@@ -137,6 +177,7 @@ public class PetService extends Service {
         host.addView(web, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         wm.addView(host, lp);
+        host.settleAtStart();       // 刚挂上来就是静止的，state 得先算「已停稳」，不然陀螺仪不认
         INSTANCE = this;
 
         // 用户此刻是想要它在外面：看门狗只在这个前提下才会把它拉回来
@@ -153,6 +194,54 @@ public class PetService extends Service {
         weatherOn = getSharedPreferences("pet", MODE_PRIVATE).getBoolean("weatherOn", true);
         registerScreenOnReceiver();
         TomorrowReport.schedule(this);       // 每天 18:00 播报明日天气
+
+        // 陀螺仪开关是上次留下的状态，服务一活就按它来决定要不要收数据
+        gyroOn = getSharedPreferences("pet", MODE_PRIVATE).getBoolean("gyroOn", false);
+        syncSensor();
+    }
+
+    /* ---------------- 陀螺仪 ---------------- */
+
+    /** 屏幕转了多少度：横屏时「左右」不再对应设备的 x 轴 */
+    private int screenRotation() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.view.Display d = getDisplay();
+                if (d != null) return d.getRotation();
+            }
+            return wm.getDefaultDisplay().getRotation();
+        } catch (Throwable t) {
+            return android.view.Surface.ROTATION_0;
+        }
+    }
+
+    /** 开关 / 浮窗显隐 / 息屏都会走这里：只在真的需要的时候才挂传感器，其余时间一律摘掉 */
+    private void syncSensor() {
+        boolean want = gyroOn && !screenOff && host != null
+                && host.getVisibility() == android.view.View.VISIBLE;
+        if (want == sensorOn) return;
+
+        if (want) {
+            if (sensorMgr == null) sensorMgr = (SensorManager) getSystemService(SENSOR_SERVICE);
+            if (sensorMgr == null) return;
+            if (accelSensor == null) accelSensor = sensorMgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            if (accelSensor == null) return;         // 极少数平板没有加速度计，就当没这功能
+            sensorOn = sensorMgr.registerListener(tiltListener, accelSensor,
+                    SensorManager.SENSOR_DELAY_GAME);   // 约 50Hz：滑动不卡顿，也不是什么耗电大户
+        } else {
+            if (sensorMgr != null) sensorMgr.unregisterListener(tiltListener);
+            sensorOn = false;
+            tiltNow = 0f;
+            if (host != null) host.setTilt(0f);
+        }
+    }
+
+    /** 设置页拨了陀螺仪开关：立刻生效，不用重启服务 */
+    public void setGyroOnPublic(final boolean on) {
+        ui.post(() -> {
+            gyroOn = on;
+            syncSensor();
+        });
     }
 
     /** 亮屏监听：每天第一次亮屏触发天气显示（挂 1 分钟，空闲时显示） */
@@ -161,13 +250,20 @@ public class PetService extends Service {
             screenOnReceiver = new android.content.BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
-                    if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                    String a = intent.getAction();
+                    if (Intent.ACTION_SCREEN_OFF.equals(a)) {
+                        screenOff = true;
+                        syncSensor();                  // 息屏就别再收加速度了
+                    } else if (Intent.ACTION_SCREEN_ON.equals(a)) {
+                        screenOff = false;
+                        syncSensor();
                         onScreenOn();
                     }
                 }
             };
             android.content.IntentFilter f = new android.content.IntentFilter();
             f.addAction(Intent.ACTION_SCREEN_ON);
+            f.addAction(Intent.ACTION_SCREEN_OFF);
             // Android 14 (targetSdk 34) 起，动态注册系统广播必须显式 exported，
             // 否则默认 NOT_EXPORTED 收不到 SCREEN_ON
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -765,11 +861,19 @@ public class PetService extends Service {
         }
     }
 
+    /** 陀螺仪推着它走起来：头顶的气泡先让路（跟被拖走时一个待遇） */
+    void onWalk() {
+        hideBubbleNow();
+        weatherDuck();
+        setTipVisible(false);
+    }
+
     /** 装更新包 / 弹更新说明的时候把卜卜（连同头顶气泡）先藏起来，别挡住按钮和文字 */
     public void setOverlayVisible(final boolean on) {
         ui.post(() -> {
             if (host != null) host.setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);
             setTipVisible(on);
+            syncSensor();          // 被设置页挡住的时候不用听陀螺仪
         });
     }
 
@@ -813,6 +917,12 @@ public class PetService extends Service {
         private static final float STOP_VX = 60f;
         private static final boolean DBG = true;          // logcat -s BUBUG 看轨迹
 
+        /* 陀螺仪推着走：歪得越狠推得越猛，配一点阻尼就变成「越斜越快、回正慢慢停」 */
+        private static final float TILT_ACC = 5200f;      // 满格倾角时的加速度 px/s²
+        private static final float TILT_VMAX = 1500f;     // 最高速度（约 1 秒横穿一屏）
+        private static final float TILT_DRAG = 5f;        // 阻尼，倾斜时形成匀速
+        private static final float TILT_DEAD = 0.10f;     // 死区：拿在手里的小晃动不算
+
         private final WindowManager wm;
         private final WindowManager.LayoutParams lp;
         private final PetService svc;
@@ -838,9 +948,13 @@ public class PetService extends Service {
         private int bounces;
         private int stuckSide;           // -1 贴左边 / 1 贴右边 / 0 没有
 
-        /** 正在被拖 / 正在飞 / 还在滑行：这段时间不挂气泡 */
+        /* --- 陀螺仪 --- */
+        private float tilt;              // -1..1：正 = 手机往右歪 → 卜卜往右
+        private boolean walking;         // 正被陀螺仪推着走（这段循环得一直转）
+
+        /** 正在被拖 / 正在飞 / 正被陀螺仪推着走：这段时间不挂气泡 */
         boolean isMoving() {
-            return dragging || flying;
+            return dragging || flying || walking;
         }
 
         /* --- 挤压回弹：阻尼弹簧，不用 animate()，免得和逐帧 setScale 打架 --- */
@@ -891,6 +1005,7 @@ public class PetService extends Service {
         /** 手一碰就停下所有飞行：飞行中被抓住要能立刻接管 */
         private void grab() {
             flying = false;
+            walking = false;
             loopOn = false;
             removeCallbacks(step);
             vx = 0;
@@ -898,6 +1013,89 @@ public class PetService extends Service {
             stuckSide = 0;
             bumped = false;
             if (svc != null) svc.onGrab();
+        }
+
+        /** 「已经停稳」的状态标记：服务刚起来时卜卜就是静静站在上次的位置上，不是在空中 */
+        void settleAtStart() {
+            state = 1;
+            px = lp.x;
+            py = lp.y;
+        }
+
+        /** 服务要没了：整个物理循环收掉，别在摘掉的窗口上继续 updateViewLayout */
+        void shutdown() {
+            flying = false;
+            walking = false;
+            loopOn = false;
+            removeCallbacks(step);
+        }
+
+        /**
+         * 陀螺仪送来的倾斜量（-1 左 .. 1 右）。
+         * 只有「站在地面上 + 没被两边吸住 + 没在拖 / 没在飞」才理它；
+         * 其余情况直接吞掉——用户的原话：吸在两边的时候就不看陀螺仪了。
+         */
+        void setTilt(float t) {
+            if (Math.abs(t) < TILT_DEAD) t = 0f;
+            tilt = t;
+
+            if (stuckSide != 0 || dragging || flying || state != 1) {
+                walking = false;
+                return;
+            }
+
+            if (tilt == 0f) {
+                // 手回正了：别急停，让速度自己衰减下去（walking 保持 true 才会继续跑这一帧）
+                if (walking && !loopOn) pump();
+                return;
+            }
+            // 已经顶着墙、还往同一个方向压：没必要白转循环，等它歪回来再说
+            if (lp.x <= minX() && tilt < 0) return;
+            if (lp.x >= maxX() && tilt > 0) return;
+
+            if (!walking) {
+                walking = true;
+                vx = 0;
+                px = lp.x;
+                if (svc != null) svc.onWalk();     // 走起来：气泡、更新提示先躲开
+            }
+            if (!loopOn) pump();
+        }
+
+        /** 陀螺仪推着走：一步一个积分，waking 停了就把循环收掉 */
+        private void glide(float dt) {
+            if (stuckSide != 0 || dragging || state != 1) { walking = false; return; }
+
+            int mx = maxX();
+            px = lp.x;
+
+            vx += tilt * TILT_ACC * dt;
+            vx *= (1f - TILT_DRAG * dt);
+            if (vx > TILT_VMAX) vx = TILT_VMAX;
+            else if (vx < -TILT_VMAX) vx = -TILT_VMAX;
+            if (tilt == 0f && Math.abs(vx) < 40f) vx = 0f;
+
+            px += vx * dt;
+
+            /* 顶到左右墙就夹住，但不吸附：手一歪回来它还接着走。
+               （真正「吸住」是松手贴边那种，那时 stuckSide 已经不是 0 了） */
+            if (px <= minX()) {
+                px = minX();
+                if (vx < 0) vx = 0f;
+            } else if (px >= mx) {
+                px = mx;
+                if (vx > 0) vx = 0f;
+            }
+
+            lp.x = Math.round(px);
+            wm.updateViewLayout(this, lp);
+
+            // 既不歪了、速度也归零：收工，别让 60fps 空转
+            if (tilt == 0f && vx == 0f) {
+                walking = false;
+                save();
+                if (svc != null) svc.onRest();
+            }
         }
 
         /** 图片左右 11% 是透明留白，墙往外推这么多，身体才贴得住屏幕边 */
@@ -982,6 +1180,9 @@ public class PetService extends Service {
         /** 吸到左右两边：短距离滑过去，然后就不动了 */
         private void stick(final int side) {
             stuckSide = side;
+            walking = false;          // 吸住了就不再看陀螺仪
+            vx = 0;
+            vy = 0;
             final int fx = lp.x, fy = lp.y;
             // 左边也要用 minX()（含 11% 透明留白补偿），否则窗口只顶到 x=0，身体离屏幕左边还差一截
             final int tx = side < 0 ? minX() : maxX();
@@ -1013,6 +1214,7 @@ public class PetService extends Service {
             state = 0;
             bounces = 0;
             stuckSide = 0;
+            walking = false;
             vx = Math.max(-MAX_V, Math.min(vx, MAX_V));
             vy = Math.max(-MAX_V, Math.min(vy, MAX_V));
             if (Math.abs(vx) < 40) vx = 0;
@@ -1033,6 +1235,14 @@ public class PetService extends Service {
         private final Runnable step = new Runnable() {
             @Override
             public void run() {
+                /* 窗口已经摘掉了（服务销毁 / 换尺寸重建）：物理循环必须立刻收手，
+                   否则 updateViewLayout 会抛 "not attached to window manager" 把进程搞崩 */
+                if (!isAttachedToWindow()) {
+                    flying = false;
+                    walking = false;
+                    loopOn = false;
+                    return;
+                }
                 long now = SystemClock.uptimeMillis();
                 float dt = (now - lastT) / 1000f;
                 lastT = now;
@@ -1040,9 +1250,10 @@ public class PetService extends Service {
                 if (dt > 0.034f) dt = 0.034f;           // 掉帧时别一步跨太远，否则会穿墙
 
                 if (flying) integrate(dt);
+                else if (walking) glide(dt);
                 springStep(dt);
 
-                if (flying || springBusy()) {
+                if (flying || walking || springBusy()) {
                     postOnAnimation(this);
                 } else {
                     loopOn = false;
@@ -1273,6 +1484,8 @@ public class PetService extends Service {
     public void onDestroy() {
         UpdateChecker.removeListener(updateTipListener);
         INSTANCE = null;
+        try { if (sensorMgr != null) sensorMgr.unregisterListener(tiltListener); } catch (Exception ignored) { }
+        sensorOn = false;
         if (screenOnReceiver != null) {
             try { unregisterReceiver(screenOnReceiver); } catch (Exception ignored) { }
             screenOnReceiver = null;
@@ -1280,6 +1493,7 @@ public class PetService extends Service {
         if (vibrator != null) vibrator.cancel();
         getSharedPreferences("pet", MODE_PRIVATE).edit().putBoolean("running", false).apply();
         if (host != null) {
+            host.shutdown();
             try { wm.removeView(host); } catch (Exception ignored) { }
             host = null;
         }

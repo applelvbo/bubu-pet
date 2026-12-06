@@ -381,6 +381,13 @@
       <div style="color:var(--accent);font-size:15px">›</div>
     </div>
   </div>
+  <!-- 陀螺仪：拿在手里歪一歪，卜卜就跟着左右走（贴在两边时不动） -->
+  <div class="card">
+    <div class="row">
+      <div class="label">陀螺仪<small id="gyro-sub">倾斜手机，卜卜就左右走</small></div>
+      <div class="switch" id="gyro"><i></i></div>
+    </div>
+  </div>
   <!-- 开机自启：系统权限层面的开关，放在最下面，跟玩法、提醒、天气都分开 -->
   <div class="card">
     <div class="row">
@@ -627,6 +634,24 @@
   });
   autoTip.addEventListener("click", () => {
     if (bridge && bridge.openAutostartSettings) bridge.openAutostartSettings();
+  });
+
+  // 陀螺仪：倾斜手机左右走；贴在屏幕两边的时候就不理它了
+  const gyro = document.getElementById("gyro");
+  const gyroSub = document.getElementById("gyro-sub");
+  function paintGyro() {
+    const on = gyro.classList.contains("on");
+    gyroSub.textContent = on ? "已开启 · 贴在两边时不动" : "倾斜手机，卜卜就左右走";
+  }
+  if (bridge && bridge.getGyroOn) {
+    gyro.classList.toggle("on", !!bridge.getGyroOn());
+  }
+  paintGyro();
+  gyro.addEventListener("click", () => {
+    const on = !gyro.classList.contains("on");
+    gyro.classList.toggle("on", on);
+    paintGyro();
+    if (bridge && bridge.setGyroOn) bridge.setGyroOn(on);
   });
 
   // 提醒声音开关：息屏通知是否播自定义提示音

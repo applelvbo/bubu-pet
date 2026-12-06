@@ -533,6 +533,19 @@ public class MainActivity extends BridgeActivity {
             getSharedPreferences("pet", MODE_PRIVATE).edit().putBoolean("soundOn", on).commit();
         }
 
+        /** 陀螺仪开关：倾斜手机让卜卜左右走（默认关，贴在两边时不动） */
+        @JavascriptInterface
+        public boolean getGyroOn() {
+            return getSharedPreferences("pet", MODE_PRIVATE).getBoolean("gyroOn", false);
+        }
+
+        @JavascriptInterface
+        public void setGyroOn(boolean on) {
+            getSharedPreferences("pet", MODE_PRIVATE).edit().putBoolean("gyroOn", on).commit();
+            // 立刻反映到悬浮窗：打开就开始收加速度，关掉就摘传感器
+            if (PetService.INSTANCE != null) PetService.INSTANCE.setGyroOnPublic(on);
+        }
+
         /** 显示天气开关：每天首次亮屏头顶挂半小时天气（默认开） */
         @JavascriptInterface
         public boolean getWeatherOn() {
