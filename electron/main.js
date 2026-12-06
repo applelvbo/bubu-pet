@@ -56,7 +56,6 @@ const PHYS = {
   FRICTION: 7,         // 地面摩擦系数
   SNAP: 26,            // 贴边吸附像素
   FLOOR_MARGIN: -15,   // 底部偏移：负值=落地时窗口底探到 Dock 上沿下方，让身体更贴近 Dock（约半个缨子高度）
-  TOP_PAD: 0,          // 顶部补偿：窗口已改小，窗口顶即≈宠物头顶，无需再越界（macOS 本身把窗口钳在菜单栏下沿）
 };
 let phys = null;         // 运行中的物理体
 let physTimer = null;    // 逐帧循环句柄
@@ -89,9 +88,15 @@ function bounds() {
   const st = readState();
   const petW = SIZES[st.size] || SIZES.m;          // 当前宠物画布宽
   const sidePad = Math.round((w - petW) / 2) + Math.round(petW * 0.107);  // 窗口左右留白 + 画布内透明边(32/300)
+  /* 天花板要按「宠物头顶」算，不是按窗口顶。窗口上方那 124px 是留给气泡的透明区，
+     宠物本体落在窗口底部：窗口先往上探出一个气泡高度 + 画布内的头顶透明边，
+     头顶才真的贴到菜单栏下沿（以前窗口顶贴菜单栏，看着还悬着一百多像素）。
+     78/420 是从 parts 里量出来的：body_outline 的 bbox 顶端在画布 78px 处。 */
+  const petH = Math.round((petW * 420) / 300);
+  const topPad = BUBBLE_ROOM + Math.round(petH * 78 / 420);
   return {
     x: wa.x - sidePad,                             // 左墙：窗口可越界，让宠物本体左缘贴屏幕左
-    y: wa.y - PHYS.TOP_PAD,                        // 天花板：窗口顶=菜单栏下沿(macOS 已钳制 y≥wa.y)
+    y: wa.y - topPad,                              // 天花板：宠物头顶=菜单栏下沿
     maxX: wa.x + wa.width - w + sidePad,           // 右墙：宠物本体右缘贴屏幕右
     maxY: wa.y + wa.height - h,                    // 地面 = Dock 上沿（再留 FLOOR_MARGIN）
     snap: PHYS.SNAP,
@@ -455,10 +460,11 @@ const todayKey = () => {
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 };
 
-async function showWeather(force = true) {
+async function showWeather(force = true, silent = false) {
   const d = await weather.fetchWeather({ force });
   if (!d.ok) {
-    win?.webContents.send("pet:command", `weather:没拿到天气（${d.error}），过会儿再试试～`);
+    /* 唤醒那一下 Wi-Fi 常常还没连上，这种自动触发失败就别说，免得一天叫好几次 */
+    if (!silent) win?.webContents.send("pet:command", `weather:没拿到天气（${d.error}），过会儿再试试～`);
     return null;
   }
   lastWeather = d;
@@ -477,13 +483,31 @@ async function weatherForSettings(force = false) {
   return d;
 }
 
-/** 每天首次启动自动挂一次，之后靠托盘手动叫 */
+/** 每天第一次亮屏挂一次，之后靠托盘手动叫。
+    卜卜是常驻进程，可能从昨天一直挂到现在（只是屏幕黑了），
+    所以不能只在启动时判断，要盯着屏幕唤醒/解锁这些时刻。 */
+let autoWeatherBusy = false;
+
 async function autoWeatherOnce() {
+  if (autoWeatherBusy) return;                   // 唤醒 + 解锁可能同一秒都来，别拉两次
   const st = readState();
   if (st.weatherOn === false) return;            // 关掉显示天气就一声不吭
   if (st.weatherDay === todayKey()) return;
-  const d = await showWeather(false);
-  if (d) writeState({ weatherDay: todayKey() });
+  autoWeatherBusy = true;
+  try {
+    const d = await showWeather(false, true);    // 失败不冒泡：刚醒过来网络还没好是常事
+    if (d) writeState({ weatherDay: todayKey() });
+  } finally {
+    autoWeatherBusy = false;
+  }
+}
+
+/** 盯着「屏幕亮起来」这件事：开机、合盖唤醒、解锁都算每天第一次亮屏 */
+function watchDailyWeather() {
+  const fire = () => setTimeout(autoWeatherOnce, 1200);   // 缓一下，等系统把网卡叫醒
+  powerMonitor.on("resume", fire);                       // 睡眠 / 合盖后恢复
+  powerMonitor.on("wake-up", fire);                      // 显示器唤醒（macOS / Windows）
+  powerMonitor.on("unlock-screen", fire);                // 解锁
 }
 
 /** 每天 18:00 播报明天（通知），错过就等明天 */
@@ -596,9 +620,11 @@ function applySize(key) {
   const b = win.getBounds();
   const cx = b.x + b.width / 2;
   const bb = { x: 0, maxY: screen.getPrimaryDisplay().workArea.y + screen.getPrimaryDisplay().workArea.height };
+  const bnd = bounds();
   win.setBounds({
     x: Math.round(cx - width / 2),
-    y: Math.min(b.y + b.height - height, bb.maxY - height - PHYS.FLOOR_MARGIN),
+    // 换尺寸时底部对齐；但别让新窗口顶越过天花板（贴顶时换大会顶出屏幕）
+    y: Math.max(bnd.y, Math.min(b.y + b.height - height, bb.maxY - height - PHYS.FLOOR_MARGIN)),
     width,
     height,
   });
@@ -1483,6 +1509,7 @@ app.whenReady().then(() => {
     }
     scheduleReminders();
     scheduleTomorrowReport();
+    watchDailyWeather();          // 每天第一次亮屏时挂天气
     startCacheGuard();
     startUpdateCheck();
     // 自测入口：PET_UPDATE_OPEN=1 启动就把更新窗口叫出来（顺便触发一次检查）
