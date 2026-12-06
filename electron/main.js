@@ -63,7 +63,7 @@ let lastDragPoint = null; // 拖动采样：{x,y,t}
 let dragVel = null;       // 拖动采样速度：{vx,vy}
 
 /* ---------- 窗口尺寸换算：宠物画布 300×420 ----------
-   高度 = 画布高 + 顶部 BUBBLE_ROOM（气泡向上生长所需空间）+ 底部 6。
+   高度 = 画布高 + BUBBLE_ROOM（一块气泡空间，平时在上方；贴到天花板时翻到下方）。
 
    顶部空间是气泡的硬上限，量出来的数（m 档，12.6px / 行高 19.53）：
      气泡底边固定，每多一行就往上顶 19.5px；
@@ -88,19 +88,34 @@ function bounds() {
   const st = readState();
   const petW = SIZES[st.size] || SIZES.m;          // 当前宠物画布宽
   const sidePad = Math.round((w - petW) / 2) + Math.round(petW * 0.107);  // 窗口左右留白 + 画布内透明边(32/300)
-  /* 天花板要按「宠物头顶」算，不是按窗口顶。窗口上方那 124px 是留给气泡的透明区，
-     宠物本体落在窗口底部：窗口先往上探出一个气泡高度 + 画布内的头顶透明边，
-     头顶才真的贴到菜单栏下沿（以前窗口顶贴菜单栏，看着还悬着一百多像素）。
-     78/420 是从 parts 里量出来的：body_outline 的 bbox 顶端在画布 78px 处。 */
-  const petH = Math.round((petW * 420) / 300);
-  const topPad = BUBBLE_ROOM + Math.round(petH * 78 / 420);
+  /* 天花板 = 菜单栏下沿。窗口顶不能再往上探了：macOS 会把窗口钳在 workArea.y，
+     y 设成负数只会被系统默默推回来（实测就是「拖到顶还悬着一大截」）。
+     所以改成换布局：撞顶时页面把宠物画布上移一个头顶透明带（HEAD_PAD），
+     叶子顶正好落在窗口顶 = 菜单栏下沿；同时气泡从那 124px 空间翻到宠物下方。 */
   return {
     x: wa.x - sidePad,                             // 左墙：窗口可越界，让宠物本体左缘贴屏幕左
-    y: wa.y - topPad,                              // 天花板：宠物头顶=菜单栏下沿
+    y: wa.y,                                       // 天花板：窗口顶 = 菜单栏下沿
     maxX: wa.x + wa.width - w + sidePad,           // 右墙：宠物本体右缘贴屏幕右
     maxY: wa.y + wa.height - h,                    // 地面 = Dock 上沿（再留 FLOOR_MARGIN）
     snap: PHYS.SNAP,
   };
+}
+
+/* 画布顶部那段透明带：body.png 的 bbox 顶端在 420 画布的 89 处。
+   贴顶布局下页面会把画布往上挪这么多（prototype/pet.js 的 layout），
+   叶子尖才真的贴着菜单栏。 */
+
+/* 窗口贴着天花板时才把气泡翻到下方；平时气泡照旧在头顶上长。
+   进出都看「窗口顶是否到了菜单栏」，留 12px 滞回防抖：贴着顶来回蹭不会来回翻。 */
+let dockTop = false;
+function syncDock() {
+  if (!win || win.isDestroyed()) return;
+  const wa = screen.getPrimaryDisplay().workArea;
+  const [, wy] = win.getPosition();
+  const top = dockTop ? wy <= wa.y + 12 : wy <= wa.y + 2;
+  if (top === dockTop) return;
+  dockTop = top;
+  win.webContents.send("pet:command", `dock:${top ? "top" : "bottom"}`);
 }
 
 /* ---------- 物理体：松手后由主进程逐帧积分 ---------- */
@@ -190,15 +205,14 @@ function stepPhysics(body) {
     } else body.vx = 0;
   }
 
-  // 天花板
+  // 天花板：撞到就贴住（不弹回）。顶部是菜单栏下沿，弹回来会让「贴顶布局」
+  // 和「落地布局」来回切，宠物在屏幕上来回跳一大截，看着像卡住了。
   if (body.py <= b.y) {
     body.py = b.y;
     const hit = -body.vy;
-    if (hit > 600) {
-      body.vy = hit * PHYS.CEIL_REST;
-      body.vx *= 0.88;
-      kick(body, Math.min(0.5, hit / 6000));
-    } else if (body.vy < 0) body.vy = 0;
+    if (hit > 300) kick(body, Math.min(0.5, hit / 6000));
+    body.vy = 0;
+    body.vx *= 0.88;
   }
 
   // 地面（Dock 上沿）
@@ -230,6 +244,7 @@ function stepPhysics(body) {
   }
 
   win.setPosition(Math.round(body.px), Math.round(body.py), false);
+  syncDock();
 
   // 挤压回弹弹簧
   springStep(body, dt);
@@ -350,6 +365,7 @@ function createWindow() {
 
   win.once("ready-to-show", () => {
     win.showInactive();
+    syncDock();   // 从上次停在顶部的位置恢复时，页面要知道气泡该往哪摆
     // 全局鼠标位置：瞳孔要跟着鼠标转，但窗口只有一小块，得由主进程喂坐标
     clearInterval(cursorTimer);
     cursorTimer = setInterval(() => {
@@ -630,6 +646,7 @@ function applySize(key) {
   });
   writeState({ size: key });
   win.webContents.send("pet:command", `size:${key}`);
+  syncDock();
   broadcastState();
   refreshTrayMenus();
 }
@@ -1342,6 +1359,7 @@ ipcMain.on("pet:drag-move", () => {
   if (ny >= b.maxY - PHYS.FLOOR_MARGIN - snap) ny = b.maxY - PHYS.FLOOR_MARGIN;
 
   win.setPosition(nx, ny, false);
+  syncDock();
 });
 
 ipcMain.on("pet:drag-end", () => {

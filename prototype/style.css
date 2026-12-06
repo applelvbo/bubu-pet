@@ -405,6 +405,16 @@ body.app { background: transparent; }
   transition: opacity .18s ease, transform .26s cubic-bezier(.34, 1.56, .64, 1);
 }
 .bubble.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+/* 贴到菜单栏下沿时气泡翻到脚下：尾巴朝上，文字往下长，和身体底留一点缝 */
+.bubble.below {
+  top: calc(100% + 3px);
+  bottom: auto;
+  transform-origin: 50% 0;
+}
+.bubble.below::after {
+  top: -6px;
+  bottom: auto;
+}
 .bubble::after {
   content: "";
   position: absolute;
