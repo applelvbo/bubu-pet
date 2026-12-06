@@ -64,6 +64,13 @@ public class MainActivity extends BridgeActivity {
         openUpdateOnLoad = getIntent() != null
                 && getIntent().getBooleanExtra(EXTRA_OPEN_UPDATE, false);
 
+        // 长按选了「锁屏」但还没授权：从悬浮窗点进来时顺手把系统授权框弹出来
+        if (getIntent() != null && getIntent().getBooleanExtra("askLockQuick", false)) {
+            ui.postDelayed(() -> {
+                if (!QuickLaunch.lockReady(MainActivity.this)) QuickLaunch.askLockAdmin(MainActivity.this);
+            }, 700);
+        }
+
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView w = this.bridge.getWebView();
             w.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_NO_CACHE);
@@ -285,15 +292,16 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * 安卓返回键：天气二级页开着时先滑回一级，别直接退出 App。
-     * 页面里的 __wxBack 同步返回 true 表示它吃了这次返回；false 才走系统默认。
+     * 安卓返回键 / 侧滑返回：二级界面（快捷抽屉、更新弹窗）或天气二级页开着时先关它，
+     * 别直接退出 App。页面里的 __petBack / __wxBack 返回 true 表示它吃了这次返回。
      */
     @Override
     public void onBackPressed() {
         WebView w = (bridge != null) ? bridge.getWebView() : null;
         if (w == null) { super.onBackPressed(); return; }
         w.evaluateJavascript(
-                "(function(){try{return window.__wxBack && window.__wxBack() ? true : false}catch(e){return false}})()",
+                "(function(){try{return (window.__petBack && window.__petBack()) "
+                        + "|| (window.__wxBack && window.__wxBack()) ? true : false}catch(e){return false}})()",
                 value -> { if (!"true".equals(value)) runOnUiThread(this::exitByBack); });
     }
 
@@ -406,6 +414,42 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public String loadReminders() {
             return getSharedPreferences("pet", MODE_PRIVATE).getString("reminders", "[]");
+        }
+
+        /* ---------------- 长按快捷功能 ---------------- */
+
+        /** 当前选中项（很小，同步返回）：{kind, pkg, name, lockReady} */
+        @JavascriptInterface
+        public String quickPick() {
+            return QuickLaunch.pickJson(MainActivity.this);
+        }
+
+        /** 应用清单有一百多个包、图标要现画，扔后台线程，算完回调 window.__onQuickList(json) */
+        @JavascriptInterface
+        public void loadQuickList() {
+            final Context ctx = getApplicationContext();
+            new Thread(() -> {
+                String json = QuickLaunch.listJson(ctx, false);
+                callJs("window.__onQuickList && window.__onQuickList("
+                        + org.json.JSONObject.quote(json) + ")");
+            }, "quick-list").start();
+        }
+
+        @JavascriptInterface
+        public void quickSet(String kind, String pkg) {
+            QuickLaunch.set(MainActivity.this, kind, pkg);
+        }
+
+        /** 锁屏有没有拿到设备管理授权 */
+        @JavascriptInterface
+        public boolean quickLockReady() {
+            return QuickLaunch.lockReady(MainActivity.this);
+        }
+
+        /** 弹系统授权框（只声明了 force-lock，框里只写「锁屏」） */
+        @JavascriptInterface
+        public void quickLockActivate() {
+            runOnUiThread(() -> QuickLaunch.askLockAdmin(MainActivity.this));
         }
 
         @JavascriptInterface

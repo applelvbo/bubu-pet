@@ -1186,6 +1186,23 @@ public class PetService extends Service {
             });
         }
 
+        /** 长按卜卜 0.8 秒：打开快捷功能里选中的那个。
+         *  没选（kind=none）、目标被卸载、派发失败 → 退回老行为，打开卜卜设置页。
+         *  选的是「锁屏」但还没授权 → 进设置页并把系统授权框弹出来。 */
+        @JavascriptInterface
+        public void runQuick() {
+            ui.post(() -> {
+                if (QuickLaunch.run(PetService.this)) return;
+                Intent i = new Intent(PetService.this, MainActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (QuickLaunch.KIND_LOCK.equals(QuickLaunch.kind(PetService.this))
+                        && !QuickLaunch.lockReady(PetService.this)) {
+                    i.putExtra("askLockQuick", true);
+                }
+                startActivity(i);
+            });
+        }
+
         /** 生气时抖动：一次性波形铺满约 6 秒（抖 10 下），repeat=-1 不循环。
          *  VIVO 等国产 ROM 会把「悬浮窗 + 循环震动」判成骚扰直接静默，导致蓝卜卜不震。 */
         @JavascriptInterface

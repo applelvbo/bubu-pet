@@ -78,6 +78,18 @@
             android:name=".ReminderReceiver"
             android:enabled="true"
             android:exported="false" />
+        <!-- 长按快捷功能里的「锁屏」：只申请 force-lock，见 res/xml/device_admin.xml -->
+        <receiver
+            android:name=".PetDeviceAdmin"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
         <!-- 每天 18:00 播报明日天气 -->
         <receiver
             android:name=".TomorrowReportReceiver"

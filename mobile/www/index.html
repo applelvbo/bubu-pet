@@ -91,6 +91,11 @@
   }
   @keyframes rise { from { transform: translateY(100%); } to { transform: none; } }
   @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+
+  /* 左滑关掉二级界面：手指往左拖，抽屉跟着走；松手够远就滑出去 */
+  .sheet { touch-action: pan-y; }
+  .sheet.drag { animation: none; transition: none; }
+  .mask.dragging { animation: none; }
   .sheet-ttl { font-size: 17.5px; font-weight: 700; }
   .sheet-sub { font-size: 12.5px; color: var(--sub); margin-top: 4px; }
   .notes { margin: 14px 0 18px; padding: 0; list-style: none; font-size: 14px; line-height: 1.85; color: #5a4a40; }
@@ -103,6 +108,56 @@
     display: block; width: 100%; border: 0; background: none; color: var(--sub);
     font-size: 14px; font-family: inherit; padding: 12px 0 0;
   }
+
+  /* ---------- 长按快捷功能 ---------- */
+  /* 行右侧：图标 + 名字 + › */
+  .pick {
+    display: flex; align-items: center; gap: 6px; flex: none;
+    max-width: 50%; color: var(--accent); font-size: 14.5px; font-weight: 600;
+  }
+  .pick-ico {
+    width: 22px; height: 22px; border-radius: 6px; flex: none; overflow: hidden;
+    background: #ff9a4d; color: #fff; font-size: 11px;
+    display: grid; place-items: center;
+  }
+  .pick-ico img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .pick-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick-chev { color: #d6b9a8; font-weight: 400; font-size: 15px; }
+
+  /* 选择抽屉：列表单独滚，头尾固定 */
+  .sheet.q { display: flex; flex-direction: column; max-height: 76vh; padding: 10px 0 8px; }
+  .grab { width: 38px; height: 4px; border-radius: 2px; background: #e3d8cf; margin: 0 auto 10px; flex: none; }
+  .sheet-head { padding: 0 20px 12px; border-bottom: 1px solid var(--line); flex: none; }
+  .qlist { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 8px 10px 4px; flex: 1; }
+  .qgroup { font-size: 11.5px; color: var(--sub); padding: 12px 12px 6px; letter-spacing: .4px; }
+  .qdivider { height: 1px; background: var(--line); margin: 6px 12px; }
+  .qitem {
+    display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 12px;
+    transition: background .12s;
+  }
+  .qitem:active { background: #f7f1ea; }
+  .qitem.on { background: #fff4ec; }
+  .qitem.on .qnm { font-weight: 600; }
+  .qtile {
+    width: 38px; height: 38px; border-radius: 10px; flex: none; overflow: hidden;
+    display: grid; place-items: center; font-size: 17px; color: #fff; font-weight: 600;
+    box-shadow: 0 2px 6px rgba(60,40,30,.14);
+  }
+  .qtile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .qtx { flex: 1; min-width: 0; }
+  .qnm { font-size: 15px; }
+  .qsub { font-size: 11.5px; color: var(--sub); margin-top: 2px; }
+  .qmark {
+    width: 22px; height: 22px; border-radius: 50%; border: 2px solid #e2d8cf;
+    flex: none; display: grid; place-items: center;
+  }
+  .qitem.on .qmark { background: var(--accent); border-color: var(--accent); }
+  .qitem.on .qmark::after {
+    content: ""; width: 6px; height: 11px; border: 2px solid #fff;
+    border-top: 0; border-left: 0; transform: rotate(42deg) translate(-1px,-2px);
+  }
+  .qloading { padding: 18px 12px; font-size: 13px; color: var(--sub); }
+  .sheet-foot { padding: 10px 20px calc(4px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); flex: none; }
   .big-btn[disabled] { opacity: .75; }
 
   .card {
@@ -275,6 +330,18 @@
     </div>
   </div>
 
+  <!-- 长按快捷功能：按住卜卜 0.8 秒打开右边选的那个 -->
+  <div class="card">
+    <div class="row" id="row-quick">
+      <div class="label">长按快捷功能<small>按住卜卜 0.8 秒，直接打开它</small></div>
+      <div class="pick" id="quick-pick">
+        <span class="pick-ico" id="quick-ico"></span>
+        <span class="pick-name" id="quick-name">我的卜卜</span>
+        <span class="pick-chev">›</span>
+      </div>
+    </div>
+  </div>
+
   <div class="card" id="reminders">
     <div class="row" data-key="water">
       <div class="label">喝水<small>每 45 分钟提醒一次</small></div>
@@ -393,6 +460,41 @@
     <ul class="notes" id="upd-notes"></ul>
     <button class="big-btn" id="upd-go">立即更新</button>
     <button class="sheet-cancel" id="upd-later">以后再说</button>
+  </div>
+</div>
+
+<div id="q-mask" class="mask" hidden>
+  <div class="sheet q">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <div class="sheet-ttl">长按卜卜时打开</div>
+      <div class="sheet-sub">上下滑着挑一个，选中就是它了</div>
+    </div>
+    <div class="qlist" id="q-list">
+      <div class="qgroup">系统动作</div>
+      <div class="qitem" data-kind="lock">
+        <div class="qtile" style="background:#5b6472">🌙</div>
+        <div class="qtx">
+          <div class="qnm">锁屏（息屏）</div>
+          <div class="qsub" id="q-lock-sub">第一次选会弹一下系统授权</div>
+        </div>
+        <div class="qmark"></div>
+      </div>
+      <div class="qitem" data-kind="sys">
+        <div class="qtile" style="background:#8e9196">⚙️</div>
+        <div class="qtx">
+          <div class="qnm">打开系统设置</div>
+          <div class="qsub">跳到手机自己的设置页</div>
+        </div>
+        <div class="qmark"></div>
+      </div>
+      <div class="qdivider"></div>
+      <div class="qgroup">手机里的应用</div>
+      <div id="q-apps"><div class="qloading">读取中…</div></div>
+    </div>
+    <div class="sheet-foot">
+      <button class="sheet-cancel" id="q-none">不用了，长按还是打开设置页</button>
+    </div>
   </div>
 </div>
 
@@ -860,6 +962,244 @@
       setTimeout(() => { verEl.textContent = verText; }, 2600);
     }, 1500);
   });
+
+  /* ================= 长按快捷功能 =================
+     行右侧显示当前选中项；点开是从下往上推的抽屉，应用图标全用系统给的原图标。 */
+  const qMask = document.getElementById("q-mask");
+  const qApps = document.getElementById("q-apps");
+  const qIco = document.getElementById("quick-ico");
+  const qName = document.getElementById("quick-name");
+  const qLockSub = document.getElementById("q-lock-sub");
+
+  let quick = { kind: "app", pkg: "", name: "我的卜卜", lockReady: false };
+  let quickApps = null;          // 应用清单（含 data URI 图标），第一次打开抽屉时拉
+
+  function tileFor(kind) {
+    if (kind === "lock") return { emoji: "🌙", color: "#5b6472" };
+    if (kind === "sys") return { emoji: "⚙️", color: "#8e9196" };
+    if (kind === "none") return { emoji: "·", color: "#cbbfae" };
+    return { emoji: "🥕", color: "#ff9a4d" };
+  }
+
+  /** 画行右侧那块小图标 + 名字。应用优先用系统原图标 */
+  function paintQuick() {
+    let img = "";
+    if (quick.kind === "app" && quickApps) {
+      const a = quickApps.find((x) => x.pkg === quick.pkg);
+      if (a && a.img) img = a.img;
+    }
+    if (img) {
+      qIco.innerHTML = '<img src="' + img + '" alt="">';
+      qIco.style.background = "transparent";
+    } else {
+      const t = tileFor(quick.kind);
+      qIco.textContent = t.emoji;
+      qIco.style.background = t.color;
+    }
+    qName.textContent = quick.name || "我的卜卜";
+    qLockSub.textContent = quick.lockReady ? "已授权，长按直接黑屏" : "第一次选会弹一下系统授权";
+  }
+
+  /** 列表里高亮当前那一项 */
+  function markQuick() {
+    document.querySelectorAll("#q-list .qitem").forEach((el) => {
+      const k = el.dataset.kind;
+      const p = el.dataset.pkg;
+      const on = k
+        ? (quick.kind === k && (k !== "app" || p === quick.pkg))
+        : (quick.kind === "app" && p === quick.pkg);
+      el.classList.toggle("on", !!on);
+    });
+  }
+
+  function renderApps() {
+    if (!quickApps || !quickApps.length) {
+      qApps.innerHTML = '<div class="qloading">没读到应用列表</div>';
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    quickApps.forEach((a) => {
+      const el = document.createElement("div");
+      el.className = "qitem";
+      el.dataset.pkg = a.pkg;
+      const tile = document.createElement("div");
+      tile.className = "qtile";
+      if (a.img) {
+        const im = document.createElement("img");
+        im.src = a.img;
+        tile.appendChild(im);
+      } else {
+        tile.style.background = "#8e9196";
+        tile.textContent = (a.name || "?").slice(0, 1);
+      }
+      const tx = document.createElement("div");
+      tx.className = "qtx";
+      const nm = document.createElement("div");
+      nm.className = "qnm";
+      nm.textContent = a.name;
+      tx.appendChild(nm);
+      const mk = document.createElement("div");
+      mk.className = "qmark";
+      el.append(tile, tx, mk);
+      frag.appendChild(el);
+    });
+    qApps.innerHTML = "";
+    qApps.appendChild(frag);
+    // 列表变长了，滚动位置重新归零，保证一打开就是「我的卜卜」在最上面
+    const box = document.getElementById("q-list");
+    if (box) box.scrollTop = 0;
+    markQuick();
+  }
+
+  function openQuick() {
+    qMask.hidden = false;
+    // 每次打开都从头开始：WebView 会记住上次的滚动位置，不归零会直接停在半截
+    const l = document.getElementById("q-list");
+    if (l) l.scrollTop = 0;
+    markQuick();
+    if (!quickApps && bridge && bridge.loadQuickList) bridge.loadQuickList();
+  }
+
+  function closeQuick() { qMask.hidden = true; }
+
+  /* ---------- 左滑关掉二级界面（不退出 App） ----------
+     手指在抽屉上横向往左拖，抽屉跟手走；松手拖过屏宽 22%（至少 90px）就滑出去，
+     没拖够就弹回来。竖向仍然是列表滚动，互不干扰。 */
+  function attachSwipeClose(mask, sheet) {
+    if (!mask || !sheet) return;
+    let x0 = 0, y0 = 0, dx = 0, axis = null, active = false, closing = false;
+
+    function clear() {
+      mask.classList.remove("dragging");
+      sheet.classList.remove("drag");
+      sheet.style.transform = "";
+      sheet.style.transition = "";
+      mask.style.backgroundColor = "";
+      mask.style.transition = "";
+    }
+
+    sheet.addEventListener("touchstart", (e) => {
+      if (closing || e.touches.length !== 1) return;
+      x0 = e.touches[0].clientX;
+      y0 = e.touches[0].clientY;
+      axis = null;
+      dx = 0;
+      active = false;
+    }, { passive: true });
+
+    sheet.addEventListener("touchmove", (e) => {
+      if (closing || e.touches.length !== 1) return;
+      const mx = e.touches[0].clientX - x0;
+      const my = e.touches[0].clientY - y0;
+      if (!axis) {
+        if (Math.abs(mx) < 12 && Math.abs(my) < 12) return;
+        // 横向明显大才算左滑，否则交给列表滚动
+        axis = Math.abs(mx) > Math.abs(my) * 1.2 ? "x" : "y";
+        if (axis === "x") {
+          active = true;
+          mask.classList.add("dragging");
+          sheet.classList.add("drag");
+        }
+      }
+      if (axis !== "x") return;
+      if (e.cancelable) e.preventDefault();
+      dx = mx < 0 ? mx : Math.min(26, mx * 0.25);   // 往右只给一点阻尼
+      const w = sheet.offsetWidth || 320;
+      sheet.style.transform = "translateX(" + dx + "px)";
+      mask.style.backgroundColor = "rgba(46,32,24," + Math.max(.04, .42 * (1 + dx / w)) + ")";
+    }, { passive: false });
+
+    function end() {
+      if (!active) { clear(); return; }
+      active = false;
+      const w = sheet.offsetWidth || 320;
+      if (dx < -Math.min(90, w * 0.22)) {
+        // 够远了：滑出去再收起来
+        closing = true;
+        sheet.style.transition = "transform .22s cubic-bezier(.4,0,1,.6)";
+        mask.style.transition = "background-color .22s ease";
+        sheet.style.transform = "translateX(-100%)";
+        mask.style.backgroundColor = "rgba(46,32,24,0)";
+        setTimeout(() => {
+          mask.hidden = true;
+          closing = false;
+          clear();
+        }, 230);
+      } else {
+        // 没拖够：弹回原位
+        sheet.style.transition = "transform .2s ease";
+        mask.style.transition = "background-color .2s ease";
+        sheet.style.transform = "";
+        mask.style.backgroundColor = "";
+        setTimeout(clear, 210);
+      }
+      dx = 0;
+    }
+
+    sheet.addEventListener("touchend", end);
+    sheet.addEventListener("touchcancel", end);
+  }
+
+  attachSwipeClose(qMask, document.querySelector("#q-mask .q"));
+  attachSwipeClose(maskEl, document.getElementById("upd-sheet"));
+
+  /** 返回键 / 系统侧滑返回：先关二级界面，不要整个 App 退出去 */
+  window.__petBack = () => {
+    if (!qMask.hidden) { closeQuick(); return true; }
+    if (!maskEl.hidden) { maskEl.hidden = true; return true; }
+    return false;
+  };
+
+  /** Java 后台算完清单回调这里 */
+  window.__onQuickList = (json) => {
+    try {
+      quickApps = (JSON.parse(json).apps) || [];
+    } catch (e) {
+      quickApps = [];
+    }
+    renderApps();
+    paintQuick();               // 图标可能刚拿到，顺手补一下行右侧
+  };
+
+  /** 选中一个：写进 SharedPreferences，行右侧立刻变 */
+  function chooseQuick(kind, pkg, name) {
+    quick.kind = kind;
+    quick.pkg = pkg || "";
+    quick.name = name;
+    if (bridge && bridge.quickSet) bridge.quickSet(kind, pkg || "");
+    paintQuick();
+    markQuick();
+    closeQuick();
+  }
+
+  document.getElementById("row-quick").addEventListener("click", openQuick);
+  qMask.addEventListener("click", (e) => { if (e.target === qMask) closeQuick(); });
+
+  document.getElementById("q-list").addEventListener("click", (e) => {
+    const el = e.target.closest(".qitem");
+    if (!el) return;
+    const kind = el.dataset.kind || "app";
+    const pkg = el.dataset.pkg || "";
+    const name = el.querySelector(".qnm").textContent;
+
+    if (kind === "lock" && bridge && bridge.quickLockReady && !bridge.quickLockReady()) {
+      // 还没授权：先记下选择，再把系统授权框弹出来
+      chooseQuick("lock", "", "锁屏（息屏）");
+      if (bridge.quickLockActivate) bridge.quickLockActivate();
+      return;
+    }
+    chooseQuick(kind, pkg, name);
+  });
+
+  document.getElementById("q-none").addEventListener("click", () => {
+    chooseQuick("none", "", "不用了");
+  });
+
+  // 初始化：先拿选中项（很小，同步），清单等打开抽屉时再拉
+  if (bridge && bridge.quickPick) {
+    try { quick = Object.assign(quick, JSON.parse(bridge.quickPick())); } catch (e) {}
+    paintQuick();
+  }
 
   toggle.addEventListener("click", () => {
     running = !running;

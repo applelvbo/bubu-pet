@@ -599,7 +599,12 @@
       clearTimeout(pressTimer);
       pressTimer = setTimeout(() => {
         longPressed = true;
-        if (bridge) bridge.openSettings();      // 长按 0.8 秒 → 设置
+        /* 长按 0.8 秒 → 打开「长按快捷功能」里选中的那个。
+           没选/失败时 Java 那边会自己退回开设置页，这里不用管。 */
+        if (bridge) {
+          if (bridge.runQuick) bridge.runQuick();
+          else if (bridge.openSettings) bridge.openSettings();   // 老版本保底
+        }
       }, 800);
     });
     pet.addEventListener("pointercancel", () => clearTimeout(pressTimer));
