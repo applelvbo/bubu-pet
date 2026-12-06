@@ -325,6 +325,13 @@
       <div class="label">惹他生气<small>变蓝色怒卜卜，冒火 6 秒</small></div>
       <div style="font-size:18px">👿</div>
     </div>
+    <div class="row rule-row">
+      <p class="rule"><span class="rule-ico">👆</span><span id="hint">点卜卜一下唱歌词 · 4 秒内连点 5 下会炸毛</span></p>
+    </div>
+  </div>
+
+  <!-- 长按快捷功能：按住卜卜 0.8 秒打开右边选的那个 -->
+  <div class="card">
     <div class="row" id="row-quick">
       <div class="label">长按快捷功能<small>按住卜卜 0.8 秒，直接打开它</small></div>
       <div class="pick" id="quick-pick">
@@ -332,9 +339,6 @@
         <span class="pick-name" id="quick-name">我的卜卜</span>
         <span class="pick-chev">›</span>
       </div>
-    </div>
-    <div class="row rule-row">
-      <p class="rule"><span class="rule-ico">👆</span><span id="hint">点卜卜一下唱歌词 · 4 秒内连点 5 下会炸毛</span></p>
     </div>
   </div>
 
@@ -467,15 +471,6 @@
       <div class="sheet-sub">上下滑着挑一个，选中就是它了</div>
     </div>
     <div class="qlist" id="q-list">
-      <div class="qitem" data-kind="none">
-        <div class="qtile" style="background:#b9a99a">🚫</div>
-        <div class="qtx">
-          <div class="qnm">不用了</div>
-          <div class="qsub">长按不打开任何东西，还是打开卜卜设置</div>
-        </div>
-        <div class="qmark"></div>
-      </div>
-      <div class="qdivider"></div>
       <div class="qgroup">系统动作</div>
       <div class="qitem" data-kind="lock">
         <div class="qtile" style="background:#5b6472">🌙</div>
@@ -894,6 +889,7 @@
   }
 
   function openSheet() {
+    if (maskEl.__resetDrag) maskEl.__resetDrag();   // 同上，避免入场动画重播
     maskEl.hidden = false;
     // 卜卜是系统级悬浮窗，会压在说明文字上，先让他躲开
     if (bridge && bridge.setPetOverlayVisible) bridge.setPetOverlayVisible(false);
@@ -1055,6 +1051,7 @@
   }
 
   function openQuick() {
+    if (qMask.__resetDrag) qMask.__resetDrag();   // 清掉上次拖动留下的手势状态
     qMask.hidden = false;
     qOpenedAt = Date.now();     // 打开抽屉那一下的点击会被重复派发，别让它顺手选中条目
     // 每次打开都从头开始：WebView 会记住上次的滚动位置，不归零会直接停在半截
@@ -1073,14 +1070,25 @@
     if (!mask || !sheet) return;
     let y0 = 0, dy = 0, axis = null, active = false, closing = false, canDrag = true;
 
-    function clear() {
-      mask.classList.remove("dragging");
-      sheet.classList.remove("drag");
+    // keepClasses = true 时不清掉 drag/dragging 类。松手弹回时一定要保留：
+    // 一旦把这两个类去掉，入场动画（rise / fade）就会重新播一次，屏幕会闪一下。
+    function clear(keepClasses) {
+      if (!keepClasses) {
+        mask.classList.remove("dragging");
+        sheet.classList.remove("drag");
+      }
       sheet.style.transform = "";
       sheet.style.transition = "";
       mask.style.backgroundColor = "";
       mask.style.transition = "";
     }
+
+    // 下次打开前先清干净，入场动画才能正常播（此时元素还藏着，不闪）
+    mask.__resetDrag = () => {
+      mask.classList.remove("dragging");
+      sheet.classList.remove("drag");
+      clear();
+    };
 
     sheet.addEventListener("touchstart", (e) => {
       if (closing || e.touches.length !== 1) return;
@@ -1131,12 +1139,12 @@
           clear();
         }, 230);
       } else {
-        // 没沉够：弹回原位
+        // 没沉够：弹回原位（保留 drag/dragging 类，别让入场动画重播）
         sheet.style.transition = "transform .2s ease";
         mask.style.transition = "background-color .2s ease";
         sheet.style.transform = "";
         mask.style.backgroundColor = "";
-        setTimeout(clear, 210);
+        setTimeout(() => clear(true), 210);
       }
       dy = 0;
     }
@@ -1203,6 +1211,13 @@
   // 初始化：先拿选中项（很小，同步），清单等打开抽屉时再拉
   if (bridge && bridge.quickPick) {
     try { quick = Object.assign(quick, JSON.parse(bridge.quickPick())); } catch (e) {}
+    // 「不用了」那一项已经取消：老数据里的 none 一律回落到默认的「我的卜卜」
+    if (quick.kind === "none") {
+      quick.kind = "app";
+      quick.pkg = "";
+      quick.name = "我的卜卜";
+      if (bridge.quickSet) bridge.quickSet("app", "");
+    }
     paintQuick();
   }
 
