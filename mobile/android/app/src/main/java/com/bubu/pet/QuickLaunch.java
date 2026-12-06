@@ -80,7 +80,7 @@ public final class QuickLaunch {
     /** 行右侧要显示的名字 */
     public static String pickName(Context c) {
         String k = kind(c);
-        if (KIND_LOCK.equals(k)) return "锁屏（息屏）";
+        if (KIND_LOCK.equals(k)) return "锁屏";
         if (KIND_SYS.equals(k)) return "系统设置";
         if (KIND_NONE.equals(k)) return "不用了";
         String p = pkg(c);
@@ -202,6 +202,12 @@ public final class QuickLaunch {
             java.nio.file.Files.write(f.toPath(), cachedList.getBytes("UTF-8"));
         } catch (Throwable ignored) { }
         return cachedList;
+    }
+
+    /** 当前清单缓存占多少字节（给设置页显示「当前缓存 368 KB」） */
+    public static long cacheSize(Context c) {
+        java.io.File f = new java.io.File(c.getCacheDir(), "quick-list.json");
+        return f.isFile() ? f.length() : 0;
     }
 
     /** 「清理缓存」：删掉清单 json（一百多个图标的 base64 都在里面），内存缓存一并作废。

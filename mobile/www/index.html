@@ -169,6 +169,15 @@
     padding: 15px 16px; font-size: 15px; border-bottom: 1px solid var(--line);
   }
   .row:last-child { border-bottom: 0; }
+  /* 行内动作按钮：实心浅橙胶囊，一眼看出是「按一下」，不跟右侧的「› 跳转」混 */
+  .mini-btn {
+    flex: none; border: 0; font-family: inherit; font-size: 13px; font-weight: 600;
+    color: #fff; background: var(--accent); border-radius: 999px; padding: 7px 16px;
+    white-space: nowrap; box-shadow: 0 2px 8px rgba(255,138,75,.3);
+    transition: transform .12s ease, opacity .12s ease;
+  }
+  .mini-btn:active { transform: scale(.93); opacity: .9; }
+  .mini-btn:disabled { opacity: .5; box-shadow: none; }
   .row .label { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; padding-right: 10px; }
   .row .label small { font-size: 12px; color: var(--sub); line-height: 1.45; }
   /* 连续两行小字是一条完整信息，行间压紧成一块，别被 gap 撑散 */
@@ -383,8 +392,8 @@
       <div style="color:var(--accent); font-size:13.5px; white-space:nowrap">去设置 ›</div>
     </div>
     <div class="row" id="row-clear">
-      <div class="label">清理缓存<small id="clear-sub">抽屉列表加载慢的时候点一下</small></div>
-      <div style="color:var(--accent); font-size:13.5px; white-space:nowrap">清理 ›</div>
+      <div class="label">清理缓存<small id="clear-sub">正在算…</small></div>
+      <button class="mini-btn" id="clear-btn">清理</button>
     </div>
   </div>
 
@@ -477,9 +486,9 @@
     <div class="qlist" id="q-list">
       <div class="qgroup">系统动作</div>
       <div class="qitem" data-kind="lock">
-        <div class="qtile" style="background:#5b6472">🌙</div>
+        <div class="qtile" style="background:#5b6472">🔒</div>
         <div class="qtx">
-          <div class="qnm">锁屏（息屏）</div>
+          <div class="qnm">锁屏</div>
           <div class="qsub" id="q-lock-sub">第一次选会弹一下系统授权</div>
         </div>
         <div class="qmark"></div>
@@ -625,25 +634,37 @@
   });
 
   /* ---------- 清理缓存：清掉抽屉那份应用清单（图标 base64 占空间） ---------- */
-  const clearRow = document.getElementById("row-clear");
+  const clearBtn = document.getElementById("clear-btn");
   const clearSub = document.getElementById("clear-sub");
-  const clearTipText = clearSub.textContent;
   function fmtSize(n) {
+    if (n <= 0) return "0";
     if (n < 1024) return n + " B";
     if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
     return (n / 1024 / 1024).toFixed(1) + " MB";
   }
-  clearRow.addEventListener("click", () => {
-    if (clearRow.dataset.busy) return;
+  function paintClear() {
+    let n = 0;
+    try { if (bridge && bridge.quickCacheSize) n = bridge.quickCacheSize(); } catch (e) { }
+    clearSub.textContent = n > 0 ? "当前缓存 " + fmtSize(n) : "暂时没有缓存";
+  }
+  paintClear();
+  // 切前台时重算一次（在别处清过、或是刚装完包被系统清了，这里要跟上）
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) paintClear();
+  });
+  clearBtn.addEventListener("click", () => {
+    if (clearBtn.disabled) return;
+    clearBtn.disabled = true;
+    clearBtn.textContent = "清理中";
     let n = 0;
     try { if (bridge && bridge.clearQuickCache) n = bridge.clearQuickCache(); } catch (e) { }
     quickApps = null;                 // 下次打开抽屉重新读，缺的文件会重建
     clearSub.textContent = n > 0 ? "已清理 " + fmtSize(n) : "本来就是干净的";
-    clearRow.dataset.busy = "1";
     setTimeout(() => {
-      clearSub.textContent = clearTipText;
-      delete clearRow.dataset.busy;
-    }, 1800);
+      clearBtn.disabled = false;
+      clearBtn.textContent = "清理";
+      paintClear();
+    }, 1400);
   });
 
   // 提醒声音开关：息屏通知是否播自定义提示音
@@ -1000,7 +1021,7 @@
   let qOpenedAt = 0;             // 抽屉打开的时刻，用来吞掉那次重复派发的点击
 
   function tileFor(kind) {
-    if (kind === "lock") return { emoji: "🌙", color: "#5b6472" };
+    if (kind === "lock") return { emoji: "🔒", color: "#5b6472" };
     if (kind === "sys") return { emoji: "⚙️", color: "#8e9196" };
     if (kind === "none") return { emoji: "🚫", color: "#b9a99a" };
     return { emoji: "🥕", color: "#ff9a4d" };
@@ -1198,6 +1219,7 @@
     }
     renderApps();
     paintQuick();               // 图标可能刚拿到，顺手补一下行右侧
+    paintClear();               // 清单读完 = 缓存刚落盘，把「当前缓存」刷新成真实大小
   };
 
   /** 选中一个：写进 SharedPreferences，行右侧立刻变 */
@@ -1227,7 +1249,7 @@
 
     if (kind === "lock" && bridge && bridge.quickLockReady && !bridge.quickLockReady()) {
       // 还没授权：先记下选择，再把系统授权框弹出来
-      chooseQuick("lock", "", "锁屏（息屏）");
+      chooseQuick("lock", "", "锁屏");
       if (bridge.quickLockActivate) bridge.quickLockActivate();
       return;
     }

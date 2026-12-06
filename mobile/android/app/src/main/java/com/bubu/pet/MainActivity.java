@@ -452,6 +452,12 @@ public class MainActivity extends BridgeActivity {
             return QuickLaunch.clearCache(MainActivity.this);
         }
 
+        /** 当前缓存占多少字节，设置页显示用 */
+        @JavascriptInterface
+        public long quickCacheSize() {
+            return QuickLaunch.cacheSize(MainActivity.this);
+        }
+
         /** 弹系统授权框（只声明了 force-lock，框里只写「锁屏」） */
         @JavascriptInterface
         public void quickLockActivate() {
