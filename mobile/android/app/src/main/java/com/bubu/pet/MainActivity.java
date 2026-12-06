@@ -478,10 +478,19 @@ public class MainActivity extends BridgeActivity {
             return UpdateChecker.resultJson(MainActivity.this);
         }
 
-        /** 后台拉一次 update.json，结果回调到 window.__onUpdate(json) */
+        /** 每天第一次打开才真联网查一次（隐藏功能）；今天查过就直接回缓存，页面不会有任何动静 */
         @JavascriptInterface
         public void refreshUpdate() {
-            UpdateChecker.check(MainActivity.this, json -> {
+            UpdateChecker.dailyCheck(MainActivity.this, json -> {
+                callJs("window.__onUpdate && window.__onUpdate("
+                        + org.json.JSONObject.quote(json) + ")");
+            });
+        }
+
+        /** 手动点版本号：不管今天查没查，立刻联网查一次 */
+        @JavascriptInterface
+        public void refreshUpdateNow() {
+            UpdateChecker.checkNow(MainActivity.this, json -> {
                 callJs("window.__onUpdate && window.__onUpdate("
                         + org.json.JSONObject.quote(json) + ")");
             });

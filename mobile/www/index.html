@@ -983,7 +983,9 @@
   verEl.addEventListener("click", () => {
     if (!bridge || !bridge.refreshUpdate) return;
     verEl.textContent = "正在检查…";
-    bridge.refreshUpdate();
+    // 主动点版本号 = 用户要立刻知道：走强制查，别被「今天查过了」挡住
+    if (bridge.refreshUpdateNow) bridge.refreshUpdateNow();
+    else bridge.refreshUpdate();
     setTimeout(() => {
       if (upd && upd.hasUpdate) verEl.textContent = verText;
       else if (!upd || upd.state !== "ok") verEl.textContent = verText + " · 检查失败";
