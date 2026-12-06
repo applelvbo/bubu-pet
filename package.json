@@ -1,0 +1,92 @@
+{
+  "name": "bubu-pet",
+  "productName": "卜卜",
+  "version": "0.3.12",
+  "private": true,
+  "description": "五月天卜卜形象的跨平台桌宠：呼吸待机、动一动、恶魔生气形态、点击念歌词。",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "icons": "python3 tools/make_icons.py",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win --x64",
+    "dist:all": "electron-builder -mw"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.bubu.pet",
+    "productName": "BubuPet",
+    "copyright": "仅个人使用，角色形象版权归五月天 / 相信音乐所有",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "prototype/**/*",
+      "assets/idle/*.png",
+      "assets/bubu-angry.png",
+      "assets/bubu-angry-leaves.png",
+      "assets/bubu-angry-outline.png",
+      "assets/tray-32.png",
+      "assets/sounds/*.mp3"
+    ],
+    "mac": {
+      "category": "public.app-category.entertainment",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "darkModeSupport": true,
+      "extendInfo": {
+        "LSUIElement": true
+      }
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "compression": "maximum"
+  },
+  "author": "吕博（个人使用）"
+}

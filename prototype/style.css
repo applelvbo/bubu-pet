@@ -1,0 +1,464 @@
+/* ===== 卜卜桌宠 · 样式 =====
+   所有素材都在 300×420 的统一画布上（身体宽度、落地位置一致），
+   所以胡萝卜 ↔ 蓝色卜卜 切换时不会有位移。
+   尺寸靠 --pet-w 一个变量控制，大中小三档。
+*/
+
+:root {
+  --pet-w: 215px;                 /* 画布宽度，大中小三档 */
+  --pet-h: calc(var(--pet-w) * 420 / 300);
+  --ink: #3a2a22;
+  --accent: #ff7a33;
+  --aura: 255, 92, 40;            /* 生气光晕颜色（红） */
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.wallpaper {
+  background:
+    radial-gradient(900px 500px at 18% 12%, #fff6ea 0%, transparent 55%),
+    radial-gradient(800px 600px at 88% 88%, #e6ebfb 0%, transparent 60%),
+    linear-gradient(160deg, #f2ede6 0%, #e6e8f1 55%, #dfe4f0 100%);
+}
+body.app { background: transparent; }
+
+#stage { position: fixed; inset: 0; }
+
+/* ---------- 宠物容器 ---------- */
+#pet {
+  position: absolute;
+  width: var(--pet-w);
+  height: var(--pet-h);
+  cursor: grab;
+  touch-action: none;
+  transform-origin: 50% 100%;   /* squash&stretch 以脚底为锚点，落地压扁时顶部伸缩 */
+}
+#pet.dragging { cursor: grabbing; }
+
+.doll {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 92%;
+}
+.doll.angry {
+  animation: shake .34s ease-in-out infinite;
+}
+
+/* ---------- 呼吸 / 小动作 ----------
+   两层解耦：.rig 常驻呼吸，一次性动作（跳/歪头/挤压/应援）加在 .doll 上，
+   动作结束不会把呼吸从 0% 重来（以前压在同一元素上会「抽一下」）。 */
+.stack {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 97%;
+  animation: breathe 3.6s cubic-bezier(.42, .04, .58, .96) infinite;
+  will-change: transform;
+}
+.doll.angry .stack { animation: none; }   /* 生气时停呼吸，让抖动独占 */
+
+#pet.fidget .doll { animation: fidget 1.15s cubic-bezier(.34, .9, .36, 1) 1; }
+#pet.tilt-l .doll { animation: tiltL 1.25s cubic-bezier(.5, 0, .3, 1) 1; }
+#pet.tilt-r .doll { animation: tiltR 1.25s cubic-bezier(.5, 0, .3, 1) 1; }
+#pet.tap    .doll { animation: tapSquash .38s cubic-bezier(.22, .8, .3, 1.3) 1; }
+
+/* 呼吸：克制的一呼一吸（对齐移动端幅度，避免待机看起来被压扁） */
+@keyframes breathe {
+  0%   { transform: scale(1, 1); }
+  42%  { transform: scale(1.022, .982); }
+  100% { transform: scale(1, 1); }
+}
+/* 跳：蓄力 → 蹬地拉伸 → 落地压扁 → 回稳 */
+@keyframes fidget {
+  0%   { transform: translateY(0) rotate(0deg) scale(1, 1); }
+  13%  { transform: translateY(1.6%) rotate(0deg) scale(1.065, .935); }
+  31%  { transform: translateY(-15%) rotate(-3deg) scale(.93, 1.09); }
+  50%  { transform: translateY(.4%) rotate(1.4deg) scale(1.07, .93); }
+  67%  { transform: translateY(-3.5%) rotate(-1deg) scale(.985, 1.02); }
+  84%  { transform: translateY(.2%) rotate(.4deg) scale(1.012, .99); }
+  100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+}
+/* 歪头：过去停一下，回来带过冲 */
+@keyframes tiltL {
+  0%   { transform: rotate(0deg) translateY(0) scale(1, 1); }
+  24%  { transform: rotate(-7.5deg) translateY(-2%) scale(1.02, .98); }
+  62%  { transform: rotate(-6.2deg) translateY(-1.6%) scale(1.016, .984); }
+  88%  { transform: rotate(.8deg) translateY(.2%) scale(.998, 1.002); }
+  100% { transform: rotate(0deg) translateY(0) scale(1, 1); }
+}
+@keyframes tiltR {
+  0%   { transform: rotate(0deg) translateY(0) scale(1, 1); }
+  24%  { transform: rotate(7.5deg) translateY(-2%) scale(1.02, .98); }
+  62%  { transform: rotate(6.2deg) translateY(-1.6%) scale(1.016, .984); }
+  88%  { transform: rotate(-.8deg) translateY(.2%) scale(.998, 1.002); }
+  100% { transform: rotate(0deg) translateY(0) scale(1, 1); }
+}
+/* 点击挤压 */
+@keyframes tapSquash {
+  0%   { transform: scale(1, 1) translateY(0); }
+  30%  { transform: scale(1.075, .9) translateY(1.6%); }
+  62%  { transform: scale(.972, 1.045) translateY(-.7%); }
+  100% { transform: scale(1, 1) translateY(0); }
+}
+@keyframes shake {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1, 1); }
+  20% { transform: translate3d(-4px, 1.5px, 0) rotate(-2deg) scale(1.02, .98); }
+  45% { transform: translate3d(4px, -1.5px, 0) rotate(2deg) scale(.98, 1.02); }
+  70% { transform: translate3d(-2px, 1px, 0) rotate(-.8deg) scale(1.005, .995); }
+}
+
+/* ---------- 图层 ---------- */
+.form {
+  position: absolute;
+  inset: 0;
+  transition: opacity .26s ease;
+}
+.form-angry { opacity: 0; }
+.doll.angry .form-angry { opacity: 1; }
+.doll.angry .form-idle { opacity: 0; }
+
+.layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* 眼白 + 瞳孔：瞳孔跟着鼠标挪 */
+.eye, .pupil { transform-origin: 50% 70%; }
+.pupil {
+  transition: transform .12s linear;
+  transform: translate(
+    calc(var(--ex, 0) * var(--pet-w) * 0.024),
+    calc(var(--ey, 0) * var(--pet-w) * 0.018)
+  );
+  will-change: transform;
+}
+/* 眨眼：30% 概率连眨两下，节奏由 JS 控制 */
+#pet.blink .eye, #pet.blink .pupil { transform: scaleY(.08); transition: transform .07s ease; }
+
+/* 贴边眼神：吸在屏幕左就朝右看，贴右就朝左看 */
+#pet.hug-l .pupil { transform: translateX(calc(var(--pet-w) * .022)); }
+#pet.hug-r .pupil { transform: translateX(calc(var(--pet-w) * -.022)); }
+
+/* 生气形态：沿用原来的整图 + 叶子带 */
+.leaves {
+  transform-origin: 50% 46.5%;
+  animation: sway 4.6s ease-in-out infinite;
+}
+#pet.fidget .leaves { animation: swayQuick 1.35s ease-in-out 1; }
+
+@keyframes sway {
+  0%, 100% { transform: rotate(-2.2deg); }
+  50%      { transform: rotate(2.2deg); }
+}
+@keyframes swayQuick {
+  0%   { transform: rotate(0deg); }
+  25%  { transform: rotate(-7deg); }
+  50%  { transform: rotate(6deg); }
+  75%  { transform: rotate(-3deg); }
+  100% { transform: rotate(0deg); }
+}
+
+/* 地面阴影 */
+.shadow {
+  position: absolute;
+  left: 50%;
+  bottom: 1.5%;
+  width: 68%;
+  height: 5%;
+  transform: translateX(-50%);
+  background: radial-gradient(closest-side, rgba(70, 40, 20, .34), rgba(70, 40, 20, 0) 70%);
+  filter: blur(3px);
+  z-index: -1;
+}
+
+/* 生气光晕 */
+.aura {
+  position: absolute;
+  inset: 6%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(var(--aura), .34), rgba(var(--aura), 0) 70%);
+  opacity: 0;
+  transition: opacity .35s ease;
+  z-index: -2;
+}
+.doll.angry .aura { opacity: 1; animation: auraPulse 1.15s ease-in-out infinite; }
+@keyframes auraPulse {
+  0%, 100% { transform: scale(.94); opacity: .7; }
+  50%      { transform: scale(1.05); opacity: 1; }
+}
+
+/* ---------- 粒子 ---------- */
+.fx { position: absolute; inset: 0; pointer-events: none; }
+
+.puff {
+  position: absolute;
+  font-size: 13px;
+  line-height: 1;
+  animation: puffUp 1.2s ease-out forwards;
+  will-change: transform, opacity;
+}
+@keyframes puffUp {
+  0%   { transform: translate(0, 0) scale(.4) rotate(0deg); opacity: 0; }
+  22%  { opacity: .95; }
+  100% { transform: translate(var(--dx), -70px) scale(1.2) rotate(var(--rot)); opacity: 0; }
+}
+
+/* 火苗 */
+.flame {
+  position: absolute;
+  width: 22px;
+  height: 30px;
+  transform-origin: 50% 100%;
+  animation: flameOut 1.05s ease-out forwards;
+  will-change: transform, opacity;
+  filter: drop-shadow(0 0 7px rgba(255, 120, 40, .75));
+}
+@keyframes flameOut {
+  0%   { transform: translate(0, 0) scale(.35) rotate(var(--rot, 0deg)); opacity: 0; }
+  14%  { opacity: 1; }
+  60%  { opacity: .95; }
+  100% { transform: translate(var(--dx, 0), var(--dy, -90px)) scale(.9) rotate(var(--rot, 0deg)); opacity: 0; }
+}
+.flame svg { width: 100%; height: 100%; display: block; }
+.flicker { animation: flicker .28s steps(2, end) infinite; transform-origin: 50% 100%; }
+@keyframes flicker {
+  0%, 100% { transform: scaleY(1) scaleX(1); }
+  50%      { transform: scaleY(1.12) scaleX(.94); }
+}
+
+/* 点击涟漪 */
+.ring {
+  position: absolute;
+  width: 20px; height: 20px;
+  margin: -10px 0 0 -10px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 140, 80, .85);
+  animation: ringOut .55s ease-out forwards;
+  pointer-events: none;
+}
+@keyframes ringOut {
+  0% { transform: scale(.3); opacity: .9; }
+  100% { transform: scale(4.2); opacity: 0; }
+}
+
+/* 落地烟尘：圆心压在脚底，只露上半圈，像砸在地上炸开的一圈灰 */
+.dust {
+  position: absolute; left: 50%; bottom: 0;
+  width: calc(var(--pet-w) * .22); height: calc(var(--pet-w) * .22);
+  margin-left: calc(var(--pet-w) * -.11); margin-bottom: calc(var(--pet-w) * -.11);
+  border-radius: 50%; border: 2.5px solid rgba(255, 255, 255, .92);
+  box-shadow: 0 0 8px rgba(255, 255, 255, .55);
+  pointer-events: none;
+  animation: dustOut .55s cubic-bezier(.15, .75, .3, 1) forwards;
+}
+@keyframes dustOut {
+  0%   { transform: scale(.22, .3); opacity: .95; }
+  100% { transform: scale(1.45, .52); opacity: 0; }
+}
+
+/* 应援音符 */
+.spark {
+  position: absolute; line-height: 1; pointer-events: none;
+  font-size: calc(var(--pet-w) * .05);
+  color: #ffd98a; text-shadow: 0 0 8px rgba(255, 170, 60, .95);
+  animation: sparkUp 1.3s ease-out forwards;
+}
+@keyframes sparkUp {
+  0% { opacity: 0; transform: translate(0, 0) scale(.6); }
+  22% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--dx, 6px), -62px) scale(1.15) rotate(var(--rot, 12deg)); }
+}
+
+/* ---------- 应援系统 ---------- */
+/* 荧光棒：放在卜卜身前（身体中央），层级提到身体之上，光晕压到身体上 */
+.show { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .22s ease; z-index: 3; }
+#pet.cheer .show { opacity: 1; }
+.stick {
+  position: absolute; bottom: 8%;
+  width: 7%; height: 48.8%;
+  transform-origin: 50% 100%;
+  opacity: 0;
+}
+/* 两根荧光棒举在卜卜身前（身体两侧、接近竖直）：尺寸位置同前，层级提到身体之上 */
+.stick.l { left: 1.6%; --b: 2deg; --d: 12deg; }
+.stick.r { right: 1.6%; --b: -2deg; --d: -12deg; }
+#pet.cheer .stick { animation: stickIn .24s ease-out forwards, swing .5s ease-in-out .24s infinite; }
+@keyframes stickIn {
+  0%   { opacity: 0; transform: translateY(14%) scale(.4) rotate(0deg); }
+  70%  { opacity: 1; transform: translateY(-3%) scale(1.08) rotate(var(--b)); }
+  100% { opacity: 1; transform: translateY(0) scale(1) rotate(var(--b)); }
+}
+/* 左右反相摆，像真的在打拍子 */
+@keyframes swing {
+  0%   { transform: rotate(var(--b)) translateY(0) scale(1, 1); }
+  34%  { transform: rotate(calc(var(--b) + var(--d))) translateY(-2.6%) scale(1, 1.04); }
+  56%  { transform: rotate(calc(var(--b) + var(--d) * .76)) translateY(-.9%) scale(1, 1.012); }
+  100% { transform: rotate(var(--b)) translateY(0) scale(1, 1); }
+}
+/* 变光：四层颜色错开接力，3.2 秒一轮，硬切像真实 LED */
+.glow {
+  --g1: calc(var(--pet-w) * .085);
+  --g2: calc(var(--pet-w) * .18);
+  position: absolute; inset: 0 0 41% 0; pointer-events: none; opacity: 0;
+  border-radius: 999px 999px 3px 3px;
+  animation: lightUp 3.2s linear infinite;
+}
+.glow.b { background: linear-gradient(to top, #1f8dff, #86ceff);
+          box-shadow: 0 0 var(--g1) rgba(70, 170, 255, .95), 0 0 var(--g2) rgba(50, 140, 255, .55); }
+.glow.y { background: linear-gradient(to top, #ff8a00, #ffcf4d);
+          box-shadow: 0 0 var(--g1) rgba(255, 175, 30, .95), 0 0 var(--g2) rgba(255, 140, 10, .5);
+          animation-delay: .8s; }
+.glow.p { background: linear-gradient(to top, #ff4092, #ffa3cd);
+          box-shadow: 0 0 var(--g1) rgba(255, 110, 175, .95), 0 0 var(--g2) rgba(255, 70, 150, .5);
+          animation-delay: 1.6s; }
+.glow.g { background: linear-gradient(to top, #14c56e, #8bf5bb);
+          box-shadow: 0 0 var(--g1) rgba(70, 225, 150, .95), 0 0 var(--g2) rgba(40, 200, 120, .5);
+          animation-delay: 2.4s; }
+@keyframes lightUp {
+  0%   { opacity: 0; }
+  2%   { opacity: 1; }
+  25%  { opacity: 1; }
+  27%  { opacity: 0; }
+  100% { opacity: 0; }
+}
+.rod { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+/* 蓝纸飞机：外层管下落 + 内层左右飘自转 */
+.plane {
+  position: absolute; top: -14%; opacity: 0; pointer-events: none;
+  width: calc(var(--pet-w) * .118);
+  aspect-ratio: 1;
+  transform: rotate(var(--tilt, 0deg));
+  animation: planeFall linear forwards;
+}
+.plane svg { display: block; width: 100%; height: 100%; }
+@keyframes planeFall {
+  0%   { top: -14%; opacity: 0; }
+  7%   { opacity: .95; }
+  86%  { opacity: .95; }
+  100% { top: 104%; opacity: 0; }
+}
+.plane .pw {
+  display: block; width: 100%; height: 100%;
+  transform-origin: 50% 50%;
+  animation: planeSway var(--sw, 2.4s) ease-in-out infinite;
+}
+@keyframes planeSway {
+  0%, 100% { transform: translateX(-16%) rotate(var(--s0, -30deg)) scale(.9); }
+  50%      { transform: translateX(16%) rotate(var(--s1, 26deg)) scale(1.06); }
+}
+#fxc.cool { opacity: 0; }
+
+/* 摇滚点头：一拍一顿，配合荧光棒 0.5s 节拍 */
+#pet.cheer .doll { animation: rock .5s ease-in-out infinite; }
+#pet.cheer .stack { transform: scale(.86); transition: transform .28s cubic-bezier(.3, .8, .3, 1); }
+@keyframes rock {
+  0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+  22%      { transform: translateY(2.6%) rotate(-3.6deg) scale(1.035, .955); }
+  50%      { transform: translateY(0) rotate(0deg) scale(.99, 1.01); }
+  76%      { transform: translateY(-2.8%) rotate(3.6deg) scale(.975, 1.025); }
+}
+
+/* ---------- 气泡 ---------- */
+.bubble {
+  position: absolute;
+  left: 50%;
+  top: auto;   /* 关键：显式 auto，否则 Chromium 会把 top 解析成 0 覆盖 bottom，气泡贴顶压头 */
+  /* 气泡底部（三角尖端）锚定在胡萝卜缨子（绿叶）顶端上方，文字越多越往上长。
+     真机实测：叶子顶端距画布底部 82.14%，尾巴突出 6px 正好补足，故 bottom=82%
+     让尾巴尖悬在叶顶上方约 6px（不再压头）。 */
+  bottom: 82%;
+  transform: translate(-50%, 0) scale(.86);
+  transform-origin: 50% 100%;
+  height: fit-content;
+  width: max-content;
+  /* 窗口总宽固定 264，气泡最多 252（左右各留 6px 不贴边）。
+     系数 2.85 是量出来的：s 档画布 85 → 242px，m/l 档撑到上限 252。
+     以前用 2.25，s 档只有 191px，天气那三行每行 17 个字全被折成两行、变六行顶出窗口；
+     气泡是按窗口宽度放的，跟宠物大小没必然关系，小档也该给足宽度。 */
+  max-width: min(252px, calc(var(--pet-w) * 2.85));
+  text-wrap: wrap;
+  padding: 9px 13px;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, .97);
+  color: var(--ink);
+  white-space: pre-line;   /* 天气那种多行气泡要按 \n 断行 */
+  font-size: 12.6px;
+  line-height: 1.55;
+  letter-spacing: .2px;
+  text-align: center;
+  box-shadow: 0 8px 22px rgba(70, 40, 20, .18), 0 0 0 1px rgba(255, 138, 74, .2);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s ease, transform .26s cubic-bezier(.34, 1.56, .64, 1);
+}
+.bubble.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+.bubble::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  background: inherit;
+  border-radius: 2px;
+  transform: rotate(45deg);
+}
+.bubble.angry {
+  background: rgba(238, 244, 255, .98);
+  box-shadow: 0 8px 22px rgba(20, 35, 110, .28), 0 0 0 1px rgba(70, 120, 255, .4);
+}
+.bubble .note { color: #ff8a4b; font-weight: 600; margin: 0 3px; }
+/* 天气气泡两边的胡萝卜：emoji 自带颜色，color 不生效；12.6px 的 emoji 偏小，抬一点 */
+.bubble .note.carrot {
+  font-size: 15px;
+  margin: 0 3px;
+  vertical-align: -2px;
+}
+.bubble.angry .note { color: #4b6bff; }
+
+/* ---------- 浏览器预览用的小控制条 ---------- */
+#panel {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .72);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgba(80, 50, 30, .10);
+  font-size: 12px;
+  color: #6b5a50;
+}
+body.app #panel { display: none; }
+#panel button {
+  border: 0;
+  background: rgba(255, 255, 255, .9);
+  color: #6b5a50;
+  border-radius: 8px;
+  padding: 4px 9px;
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(120, 90, 70, .16);
+}
+#panel button.on { background: #ff8a4b; color: #fff; box-shadow: none; }
+#panel .sep { width: 1px; height: 16px; background: rgba(120, 90, 70, .18); }
+
+/* 调试：关掉所有动画，用来定位渲染问题 */
+body.still *, body.still { animation: none !important; transition: none !important; }

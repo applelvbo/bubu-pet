@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>我的卜卜 · 菜单</title>
+<style>
+  /* 自绘的状态栏菜单。
+     为什么不用原生 Menu：macOS 的 NSMenu 点任何一项都会立刻收起，
+     想「点一下应援、让卜卜动一动，再接着点别的」就得自己画一个浮窗。 */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: transparent; overflow: hidden; }
+  body {
+    padding: 8px;                              /* 这 8px 留给阴影 */
+    font-family: -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 12.5px;
+    color: #3d2b12;
+    -webkit-user-select: none; user-select: none;
+    cursor: default;
+  }
+  .panel {
+    background: #fffdf9;
+    border: 1px solid #f0e2ca;
+    border-radius: 12px;
+    box-shadow: 0 10px 28px rgba(90, 60, 20, .18), 0 1px 3px rgba(90, 60, 20, .10);
+    padding: 5px 0;
+    overflow: hidden;
+  }
+  .row {
+    display: flex; align-items: center;
+    height: 30px; padding: 0 11px; gap: 7px;
+    white-space: nowrap;
+    border-radius: 6px;
+    margin: 1px 4px;
+  }
+  .row:hover { background: #fff3e2; }
+  .row:active { background: #ffe8cd; }
+  .ico { width: 17px; flex: none; text-align: center; font-size: 11.5px; opacity: .92; }
+  .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .val { color: #9c7b4d; font-size: 11.5px; flex: none; }
+  .caret {
+    width: 9px; flex: none; color: #b39c78; font-size: 10px; text-align: center;
+    transition: transform .16s ease;
+  }
+  .row.open .caret { transform: rotate(90deg); }
+  .tick { width: 13px; flex: none; color: #e8862a; font-size: 11px; text-align: center; }
+  .tick.wide { width: 17px; }        /* 顶层行的勾顶替图标位，跟原生菜单一个规矩 */
+  .tick.off { visibility: hidden; }
+  .hr { height: 1px; background: #f3e7d4; margin: 5px 11px; }
+  .subs { display: none; }
+  .subs.on { display: block; }
+  .row.sub { height: 28px; padding-left: 29px; }
+  .hint {
+    /* 左边缘要跟上面「定时提醒」四个字对齐：
+       row 是 margin 4 + padding 11 + ico 17 + gap 7 = 39，加上 body 的 8 才是文字的 x。
+       这里没有 margin/ico，直接给 39 就能落在同一条竖线上。 */
+    padding: 2px 12px 6px 39px;
+    font-size: 11px; color: #9c7b4d; line-height: 1.4;
+  }
+
+  /* 退出单独一点：接近系统菜单里那一项的份量，但不用红色吓人 */
+  .row.danger .txt { color: #9c6b3a; }
+</style>
+</head>
+<body>
+  <div class="panel"><div id="list"></div></div>
+
+<script>
+  const bridge = window.trayBridge;
+
+  const SIZES = [["s", "小"], ["m", "中"], ["l", "大"]];
+  const REM = [["water", "喝水"], ["move", "起身动动"], ["toilet", "上厕所"]];
+
+  let st = {
+    size: "m", reminders: [], soundOn: true, autostart: false,
+    visible: true, cache: "清理缓存", update: "检查更新…",
+    every: { water: 45, move: 60, toilet: 90 }, nextAt: null,
+  };
+  let open = "";                       // 当前展开的分组："" / "size" / "remind"
+
+  /** 下一次提醒时间：今天的直接 11:45，跨天带上「明天 / 12/6」 */
+  function fmtNext(ts) {
+    if (!ts) return "待定";
+    const d = new Date(ts), now = new Date();
+    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    if (d.toDateString() === now.toDateString()) return `下次 ${hm}`;
+    const tmr = new Date(now); tmr.setDate(now.getDate() + 1);
+    const prefix = d.toDateString() === tmr.toDateString() ? "明天 " : `${d.getMonth() + 1}/${d.getDate()} `;
+    return `下次 ${prefix}${hm}`;
+  }
+
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  const row = (o) => `<div class="row${o.cls ? " " + o.cls : ""}"
+      data-act="${o.act}"${o.arg !== undefined ? ` data-arg="${esc(o.arg)}"` : ""}>
+      <span class="ico">${o.ico || ""}</span>
+      <span class="txt">${esc(o.label)}</span>
+      ${o.val ? `<span class="val">${esc(o.val)}</span>` : ""}
+      ${o.caret ? `<span class="caret">›</span>` : ""}
+    </div>`;
+
+  const tick = (on) => `<span class="tick${on ? "" : " off"}">✓</span>`;
+
+  function render() {
+    const sizeLabel = (SIZES.find((x) => x[0] === st.size) || SIZES[1])[1];
+
+    let h = "";
+    h += row({ act: "weather", ico: "🌤", label: "看看天气" });
+    h += row({ act: "say", ico: "🎵", label: "说句话（念句歌词）" });
+    h += row({ act: "cheer", ico: "✦", label: "应援一下" });
+    h += row({ act: "fidget", ico: "🌀", label: "让它动一动" });
+    h += row({ act: "angry", ico: "👿", label: "惹它生气" });
+    h += `<div class="hr"></div>`;
+
+    // 大小
+    h += `<div class="row${open === "size" ? " open" : ""}" data-act="sec" data-arg="size">
+            <span class="ico"></span><span class="txt">大小</span><span class="val">${sizeLabel}</span><span class="caret">›</span>
+          </div>`;
+    h += `<div class="subs${open === "size" ? " on" : ""}">`;
+    for (const [k, label] of SIZES) {
+      h += `<div class="row sub" data-act="size" data-arg="${k}">
+              ${tick(st.size === k)}<span class="txt">${label}</span>
+            </div>`;
+    }
+    h += `</div>`;
+
+    // 定时提醒：这行说明固定不变，不跟开关状态跑，也不写「按整点走」这种容易被
+    // 读成「8 点之后一直响」的话。真正会打扰的窗口就是早 8 到晚 8，中间午休静默。
+    h += `<div class="row${open === "remind" ? " open" : ""}" data-act="sec" data-arg="remind">
+            <span class="ico"></span><span class="txt">定时提醒</span><span class="val">${st.reminders.length ? fmtNext(st.nextAt) : "关"}</span><span class="caret">›</span>
+          </div>`;
+    h += `<div class="subs${open === "remind" ? " on" : ""}">`;
+    h += `<div class="hint">早 8 点到晚 8 点 · 午休不打扰</div>`;
+    for (const [k, label] of REM) {
+      const on = st.reminders.includes(k);
+      h += `<div class="row sub" data-act="remind" data-arg="${k}">
+              ${tick(on)}<span class="txt">${label}</span>
+              <span class="val">每 ${st.every[k] || 45} 分钟</span>
+            </div>`;
+    }
+    h += `<div class="hr"></div>`;
+    h += `<div class="row sub" data-act="sound">${tick(st.soundOn)}<span class="txt">提醒声音</span></div>`;
+    h += `<div class="row sub" data-act="remind.test">${tick(false)}<span class="txt">现在就试一下</span></div>`;
+    h += `<div class="row sub" data-act="remind.preview">${tick(false)}<span class="txt">试一下 18:00 播报</span></div>`;
+    h += `</div>`;
+
+    h += `<div class="hr"></div>`;
+    h += row({ act: "settings.weather", label: "天气设置…" });
+    h += `<div class="hr"></div>`;
+    h += row({ act: "toggle", ico: st.visible ? "👀" : "🙈", label: st.visible ? "收起卜卜" : "叫出卜卜" });
+    h += `<div class="row" data-act="autostart"><span class="tick wide${st.autostart ? "" : " off"}">✓</span><span class="txt">开机自启</span></div>`;
+    h += row({ act: "cache", label: st.cache });
+    h += row({ act: "update", label: st.update });
+    h += `<div class="hr"></div>`;
+    h += row({ act: "quit", cls: "danger", label: "退出" });
+
+    document.getElementById("list").innerHTML = h;
+    // 换完内容量一次高度：窗口跟着内容长，透明区不会白占一块挡住桌面的点击
+    requestAnimationFrame(() => {
+      bridge.askHeight(document.documentElement.scrollHeight + 1);
+    });
+  }
+
+  const list = document.getElementById("list");
+  list.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-act]");
+    if (!el) return;
+    const act = el.dataset.act;
+    const arg = el.dataset.arg;
+
+    if (act === "sec") {                       // 展开 / 收起分组，菜单不关
+      open = open === arg ? "" : arg;
+      render();
+      return;
+    }
+    if (act === "size") {
+      st.size = arg;
+      render();
+      bridge.act("size", arg);
+      return;
+    }
+    if (act === "remind") {
+      const on = !st.reminders.includes(arg);
+      st.reminders = on ? [...st.reminders, arg] : st.reminders.filter((k) => k !== arg);
+      render();
+      bridge.act("remind", { key: arg, on });
+      return;
+    }
+    if (act === "sound") {
+      st.soundOn = !st.soundOn;
+      render();
+      bridge.act("sound", st.soundOn);
+      return;
+    }
+    if (act === "autostart") {
+      st.autostart = !st.autostart;
+      render();
+      bridge.act("autostart", st.autostart);
+      return;
+    }
+    if (act === "toggle") {
+      st.visible = !st.visible;
+      render();
+    }
+    // 其余动作交给主进程；菜单不主动关，等用户点到外面
+    bridge.act(act);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") bridge.close();
+  });
+
+  bridge.onState((s) => {
+    // 主进程推最新状态（可能在别处改过大小 / 开关），覆盖本地
+    st = { ...st, ...s };
+    render();
+  });
+
+  bridge.getState().then((s) => {
+    st = { ...st, ...s };
+    render();
+  });
+</script>
+</body>
+</html>

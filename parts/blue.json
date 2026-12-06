@@ -1,0 +1,152 @@
+{
+  "source": "bubu-blue-source.jpg",
+  "canvas": [
+    800,
+    800
+  ],
+  "parts": {
+    "leaf_1": {
+      "file": "leaf_1.png",
+      "bbox": [
+        272,
+        76,
+        517,
+        321
+      ],
+      "origin": [
+        268,
+        72
+      ]
+    },
+    "leaf_2": {
+      "file": "leaf_2.png",
+      "bbox": [
+        335,
+        58,
+        453,
+        200
+      ],
+      "origin": [
+        331,
+        54
+      ]
+    },
+    "leaf_3": {
+      "file": "leaf_3.png",
+      "bbox": [
+        399,
+        70,
+        528,
+        265
+      ],
+      "origin": [
+        395,
+        66
+      ]
+    },
+    "eye_white_L": {
+      "file": "eye_white_L.png",
+      "bbox": [
+        289,
+        377,
+        389,
+        506
+      ],
+      "origin": [
+        285,
+        373
+      ]
+    },
+    "pupil_L": {
+      "file": "pupil_L.png",
+      "bbox": [
+        318,
+        382,
+        386,
+        498
+      ],
+      "origin": [
+        314,
+        378
+      ]
+    },
+    "eye_white_R": {
+      "file": "eye_white_R.png",
+      "bbox": [
+        410,
+        377,
+        508,
+        504
+      ],
+      "origin": [
+        406,
+        373
+      ]
+    },
+    "pupil_R": {
+      "file": "pupil_R.png",
+      "bbox": [
+        414,
+        377,
+        490,
+        493
+      ],
+      "origin": [
+        410,
+        373
+      ]
+    },
+    "mouth": {
+      "file": "mouth.png",
+      "bbox": [
+        320,
+        514,
+        484,
+        565
+      ],
+      "origin": [
+        316,
+        510
+      ]
+    },
+    "brow_L": {
+      "file": "brow_L.png",
+      "bbox": [
+        302,
+        356,
+        394,
+        394
+      ],
+      "origin": [
+        298,
+        352
+      ]
+    },
+    "brow_R": {
+      "file": "brow_R.png",
+      "bbox": [
+        404,
+        358,
+        516,
+        396
+      ],
+      "origin": [
+        400,
+        354
+      ]
+    },
+    "body": {
+      "file": "body.png",
+      "bbox": [
+        150,
+        295,
+        643,
+        718
+      ],
+      "origin": [
+        146,
+        291
+      ]
+    }
+  }
+}

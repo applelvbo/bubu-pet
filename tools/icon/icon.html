@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; }
+  #stage { position: relative; width: 1024px; height: 1024px; overflow: hidden; }
+
+  /* 三种输出模式：
+     legacy  —— 传统方图标（自带圆角），给 Android 7 和不吃 adaptive 的启动器
+     fg      —— adaptive icon 的前景层（透明底，内容收在中间安全区）
+     bg      —— adaptive icon 的背景层（满幅无圆角） */
+  :root {
+    --pet-h: 690px;
+    --pet-bottom: 128px;
+    --s1: 104px; --s1x: 722px; --s1y: 214px;
+    --s2: 62px; --s2x: 246px; --s2y: 610px;
+    --s3: 44px; --s3x: 852px; --s3y: 470px;
+    --radius: 232px;
+  }
+  [data-mode="fg"] {
+    --pet-h: 540px;
+    --pet-bottom: 274px;
+    --s1: 82px; --s1x: 706px; --s1y: 320px;
+    --s2: 50px; --s2x: 292px; --s2y: 636px;
+    --s3: 34px; --s3x: 780px; --s3y: 520px;
+  }
+  [data-mode="bg"] { --radius: 0px; }
+
+  /* fg 只要前景（透明底），bg 只要背景 */
+  [data-mode="fg"] #bg { display: none; }
+  [data-mode="bg"] #fg { display: none; }
+
+  /* ---------- 背景 ---------- */
+  #bg {
+    position: absolute; inset: 0;
+    border-radius: var(--radius);
+    background:
+      radial-gradient(circle at 50% 38%, #FFFEFB 0%, #FFF7EA 34%, #FFE9CE 62%, #FFD5A6 84%, #FFC48D 100%);
+  }
+  /* 顶部一道很淡的暖光，让平面背景有层次 */
+  #bg::after {
+    content: "";
+    position: absolute; inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(ellipse 62% 40% at 50% 22%, rgba(255,255,255,.85), rgba(255,255,255,0) 70%);
+  }
+  /* 底部一圈暖影，萝卜像坐在上面 */
+  #bg::before {
+    content: "";
+    position: absolute; left: 50%; bottom: 8%;
+    width: 66%; height: 18%;
+    transform: translateX(-50%);
+    border-radius: 50%;
+    background: radial-gradient(closest-side, rgba(226,132,52,.22), rgba(226,132,52,0) 72%);
+    filter: blur(10px);
+  }
+
+  /* ---------- 前景：萝卜 + 星星 ---------- */
+  #fg { position: absolute; inset: 0; }
+
+  #pet {
+    position: absolute;
+    left: 50%;
+    bottom: var(--pet-bottom);
+    height: var(--pet-h);
+    transform: translateX(-50%);
+    -webkit-user-drag: none;
+    filter: drop-shadow(0 10px 18px rgba(196,104,26,.20));
+  }
+
+  .star { position: absolute; }
+  .star svg { display: block; width: 100%; height: 100%; }
+
+  #s1 { left: var(--s1x); top: var(--s1y); width: var(--s1); height: var(--s1); }
+  #s2 { left: var(--s2x); top: var(--s2y); width: var(--s2); height: var(--s2); }
+  #s3 { left: var(--s3x); top: var(--s3y); width: var(--s3); height: var(--s3); }
+
+  .star svg { filter: drop-shadow(0 3px 8px rgba(236,150,30,.35)); }
+
+  /* 萝卜脚下的落影，让它「坐」在图标里而不是飘着 */
+  #shadow {
+    position: absolute;
+    left: 50%;
+    bottom: calc(var(--pet-bottom) - 18px);
+    width: 380px; height: 60px;
+    transform: translateX(-50%);
+    border-radius: 50%;
+    background: radial-gradient(closest-side, rgba(190,96,20,.30), rgba(190,96,20,0) 78%);
+    filter: blur(8px);
+  }
+  [data-mode="fg"] #shadow { width: 300px; height: 48px; bottom: calc(var(--pet-bottom) - 14px); }
+
+  /* 几颗散落的小圆点，轻轻带出空气感 */
+  .dot { position: absolute; border-radius: 50%; }
+  #d1 { left: 686px; top: 186px; width: 26px; height: 26px; background: #FFC97F; }
+  #d2 { left: 236px; top: 380px; width: 20px; height: 20px; background: #FFD9A6; }
+  #d3 { left: 806px; top: 622px; width: 18px; height: 18px; background: #A9D68B; }
+  [data-mode="fg"] #d1 { left: 662px; top: 356px; width: 20px; height: 20px; }
+  [data-mode="fg"] #d2 { left: 282px; top: 430px; width: 16px; height: 16px; }
+  [data-mode="fg"] #d3 { left: 742px; top: 610px; width: 14px; height: 14px; }
+</style>
+</head>
+<body>
+<div id="stage" data-mode="legacy">
+  <div id="bg"></div>
+  <div id="fg">
+    <div id="shadow"></div>
+    <img id="pet" src="file:///Users/test/.dsh/profiles/desktop/bubu-pet/mobile/www/assets/pet-icon.png" alt="" />
+
+    <div id="s1" class="star">
+      <svg viewBox="0 0 100 100">
+        <path d="M50 3 C55.5 32 68 44.5 97 50 C68 55.5 55.5 68 50 97 C44.5 68 32 55.5 3 50 C32 44.5 44.5 32 50 3 Z"
+              fill="#FFB627" />
+        <path d="M50 16 C53.5 36 61 43.5 81 50 C61 56.5 53.5 64 50 84 C46.5 64 39 56.5 19 50 C39 43.5 46.5 36 50 16 Z"
+              fill="#FFD778" opacity=".85" />
+      </svg>
+    </div>
+
+    <div id="s2" class="star">
+      <svg viewBox="0 0 100 100">
+        <path d="M50 3 C55.5 32 68 44.5 97 50 C68 55.5 55.5 68 50 97 C44.5 68 32 55.5 3 50 C32 44.5 44.5 32 50 3 Z"
+              fill="#FFC152" />
+      </svg>
+    </div>
+
+    <div id="s3" class="star">
+      <svg viewBox="0 0 100 100">
+        <path d="M50 3 C55.5 32 68 44.5 97 50 C68 55.5 55.5 68 50 97 C44.5 68 32 55.5 3 50 C32 44.5 44.5 32 50 3 Z"
+              fill="#FFCE72" />
+      </svg>
+    </div>
+
+    <div id="d1" class="dot"></div>
+    <div id="d2" class="dot"></div>
+    <div id="d3" class="dot"></div>
+  </div>
+</div>
+
+<script>
+  const q = new URLSearchParams(location.search);
+  document.getElementById("stage").dataset.mode = q.get("mode") || "legacy";
+</script>
+</body>
+</html>

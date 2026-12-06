@@ -1,0 +1,126 @@
+{
+  "source": "bubu-carrot2.jpg",
+  "canvas": [
+    1080,
+    1080
+  ],
+  "parts": {
+    "leaf_1": {
+      "file": "leaf_1.png",
+      "bbox": [
+        238,
+        46,
+        518,
+        354
+      ],
+      "origin": [
+        234,
+        42
+      ]
+    },
+    "leaf_2": {
+      "file": "leaf_2.png",
+      "bbox": [
+        338,
+        48,
+        711,
+        405
+      ],
+      "origin": [
+        334,
+        44
+      ]
+    },
+    "leaf_3": {
+      "file": "leaf_3.png",
+      "bbox": [
+        455,
+        92,
+        720,
+        410
+      ],
+      "origin": [
+        451,
+        88
+      ]
+    },
+    "eye_white_L": {
+      "file": "eye_white_L.png",
+      "bbox": [
+        294,
+        616,
+        406,
+        784
+      ],
+      "origin": [
+        290,
+        612
+      ]
+    },
+    "pupil_L": {
+      "file": "pupil_L.png",
+      "bbox": [
+        331,
+        645,
+        401,
+        769
+      ],
+      "origin": [
+        327,
+        641
+      ]
+    },
+    "eye_white_R": {
+      "file": "eye_white_R.png",
+      "bbox": [
+        430,
+        614,
+        543,
+        788
+      ],
+      "origin": [
+        426,
+        610
+      ]
+    },
+    "pupil_R": {
+      "file": "pupil_R.png",
+      "bbox": [
+        430,
+        654,
+        505,
+        773
+      ],
+      "origin": [
+        426,
+        650
+      ]
+    },
+    "mouth": {
+      "file": "mouth.png",
+      "bbox": [
+        350,
+        833,
+        515,
+        877
+      ],
+      "origin": [
+        346,
+        829
+      ]
+    },
+    "body": {
+      "file": "body.png",
+      "bbox": [
+        76,
+        381,
+        813,
+        1038
+      ],
+      "origin": [
+        72,
+        377
+      ]
+    }
+  }
+}

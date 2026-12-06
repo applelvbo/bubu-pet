@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>卜卜桌宠</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body class="wallpaper">
+
+  <!-- 火苗渐变（全局共用） -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <linearGradient id="flameWarm" x1="0" y1="1" x2="0" y2="0">
+        <stop offset="0%" stop-color="#ffd24a" />
+        <stop offset="55%" stop-color="#ff7a1a" />
+        <stop offset="100%" stop-color="#e33b12" />
+      </linearGradient>
+      <linearGradient id="flameBlue" x1="0" y1="1" x2="0" y2="0">
+        <stop offset="0%" stop-color="#bff4ff" />
+        <stop offset="50%" stop-color="#4aa8ff" />
+        <stop offset="100%" stop-color="#3a3bff" />
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <div id="stage">
+    <div id="pet">
+      <div id="doll" class="doll">
+        <div class="aura"></div>
+        <div class="shadow"></div>
+
+        <div class="stack">
+          <!-- 待机形态：叶子（在身体后面）→ 身体 → 眼白 → 瞳孔 → 嘴 -->
+          <div class="form form-idle">
+            <img class="layer" src="../assets/idle/body.png" alt="卜卜" draggable="false" />
+            <img class="layer" src="../assets/idle/eyeL.png" alt="" draggable="false" />
+            <img class="layer" src="../assets/idle/eyeR.png" alt="" draggable="false" />
+            <img class="layer pupil" src="../assets/idle/pupilL.png" alt="" draggable="false" />
+            <img class="layer pupil" src="../assets/idle/pupilR.png" alt="" draggable="false" />
+          </div>
+
+          <!-- 生气形态：整图 + 叶子带 -->
+          <div class="form form-angry">
+            <img class="layer" src="../assets/bubu-angry.png" alt="恶魔卜卜" draggable="false" />
+            <img class="layer leaves" src="../assets/bubu-angry-leaves.png" alt="" draggable="false" />
+          </div>
+        </div>
+
+        <div id="fx" class="fx"></div>
+      </div>
+
+      <div id="bubble" class="bubble"><span id="bubbleTxt"></span></div>
+    </div>
+  </div>
+
+  <div id="panel">
+    <span>大小</span>
+    <button data-size="s">小</button>
+    <button data-size="m" class="on">中</button>
+    <button data-size="l">大</button>
+    <span class="sep"></span>
+    <button id="btn-angry">惹它生气</button>
+    <span class="sep"></span>
+    <span>提醒</span>
+    <button data-remind="water">喝水</button>
+    <button data-remind="move">起身</button>
+    <button data-remind="toilet">厕所</button>
+  </div>
+
+  <script src="asset-meta.js"></script>
+  <script src="idle-meta.js"></script>
+  <script src="lyrics.js"></script>
+  <script src="pet.js"></script>
+</body>
+</html>

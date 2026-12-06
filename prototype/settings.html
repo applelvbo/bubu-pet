@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>卜卜 · 设置</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --accent: #e8862a;
+    --ink: #3d2b12;
+    --sub: #9c7b4d;
+    --faint: #b39c78;
+    --line: #f0e2ca;
+    --card: #ffffff;
+    --warm: #fdf6ea;
+  }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    background: #fdf9f2;
+    color: var(--ink);
+    -webkit-user-select: none; user-select: none;
+    padding: 20px 16px 16px;
+    overflow-y: auto;
+    -webkit-app-region: drag;          /* 标题栏隐藏后，空白处可拖动窗口 */
+  }
+  button, .switch, .wx, .row { -webkit-app-region: no-drag; }
+  .hd { text-align: center; margin-bottom: 15px; }
+  .hd h1 { font-size: 18px; font-weight: 600; letter-spacing: 1px; }
+  .hd p { font-size: 11.5px; color: var(--sub); margin-top: 4px; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 3px 14px;
+    margin-bottom: 11px;
+    box-shadow: 0 3px 12px rgba(150, 110, 50, .05);
+  }
+  .row {
+    display: flex; align-items: center; justify-content: space-between;
+    min-height: 50px; gap: 12px;
+    border-bottom: 1px solid #faf3e8;
+  }
+  .row:last-child { border-bottom: 0; }
+  /* label 必须有弹性 + 允许收缩：长副标题只会折行，不会顶到开关被卡片裁掉 */
+  .label { font-size: 13.5px; flex: 1; min-width: 0; padding-right: 4px; }
+  .label small { display: block; font-size: 11px; color: var(--sub); line-height: 1.45; }
+  .label small + small { margin-top: -1px; }   /* 两行是同一块信息，压紧 */
+
+  .seg { display: flex; background: #f7f0e5; border-radius: 9px; padding: 3px; gap: 2px; flex: none; }
+  .seg button {
+    border: 0; background: transparent; color: var(--sub);
+    font-size: 12px; padding: 6px 13px; border-radius: 7px; cursor: pointer;
+    font-family: inherit;
+  }
+  .seg button.on { background: var(--accent); color: #fff; box-shadow: 0 2px 6px rgba(232,134,42,.3); }
+
+  .switch {
+    width: 44px; height: 26px; border-radius: 14px; background: #ddd3ca;
+    position: relative; transition: background .18s; cursor: pointer; flex: none;
+  }
+  .switch.on { background: var(--accent); }
+  .switch i {
+    position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
+    border-radius: 50%; background: #fff; transition: transform .18s;
+    box-shadow: 0 1px 3px rgba(0,0,0,.2);
+  }
+  .switch.on i { transform: translateX(18px); }
+
+  .btn {
+    border: 1px solid var(--line); background: #fff; color: var(--ink);
+    border-radius: 9px; padding: 7px 12px; font-size: 12.5px; cursor: pointer;
+    font-family: inherit; transition: background .15s; flex: none;
+  }
+  .btn:hover { background: #fff5e6; }
+  .btn-row { display: flex; gap: 7px; flex: none; }
+  /* 窄窗口下三个按钮和标题挤一行会把副标题折得很难看，改成上下两行 */
+  @media (max-width: 400px) {
+    .row.play { flex-direction: column; align-items: stretch; padding: 10px 0; gap: 8px; }
+    .row.play .btn-row { display: grid; grid-template-columns: repeat(3, 1fr); }
+    .row.play .btn { width: 100%; }
+  }
+  .btn-city {
+    border: 1px dashed var(--line); background: transparent; color: var(--accent);
+    border-radius: 9px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+    font-family: inherit; max-width: 150px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; flex: none;
+  }
+  .btn-city:hover { background: #fff5e6; border-style: solid; }
+
+  /* 天气详情：今天 / 明天 两段同构；温度列固定宽度，两行右边缘才严格对齐 */
+  .wx { display: grid; gap: 5px; padding: 7px 0 9px; }
+  .wx-sec {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr) 86px;
+    grid-template-areas: "tag desc temp" ". sub sub";
+    column-gap: 7px; row-gap: 1px;
+    align-items: baseline;
+    background: var(--warm); border-radius: 9px; padding: 7px 9px;
+  }
+  .wx-tag {
+    grid-area: tag; font-size: 10.5px; color: #fff; background: var(--accent);
+    border-radius: 5px; text-align: center; padding: 1px 0; line-height: 1.5;
+  }
+  .wx-tag.next { background: #d9c3a0; }
+  .wx-desc {
+    grid-area: desc; font-size: 12.5px; font-weight: 600;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .wx-temp { grid-area: temp; font-size: 12px; color: var(--sub); text-align: right; white-space: nowrap; }
+  .wx-sub {
+    grid-area: sub; font-size: 11px; color: var(--sub); line-height: 1.45;
+    /* 提醒 + 穿衣叠起来偶尔会超一行，宁可折行也别省略号截掉半句 */
+  }
+  .wx-empty { font-size: 11.5px; color: var(--faint); padding: 4px 0 9px; }
+
+  .hint { font-size: 11px; color: var(--sub); line-height: 1.65; padding: 1px 4px 0; }
+  .hint b { color: var(--accent); }
+  .rule {
+    display: flex; gap: 6px; font-size: 11px; color: var(--sub);
+    line-height: 1.6; padding: 2px 2px 8px; border-top: 1px dashed #f4e9d6; margin-top: 2px;
+  }
+  .rule-ico { flex: none; }
+
+  .foot { text-align: center; margin-top: 15px; border-top: 1px dashed var(--line); padding-top: 12px; }
+  .made { font-size: 12.5px; color: var(--accent); font-weight: 600; }
+  .legal { font-size: 10px; color: var(--faint); line-height: 1.6; margin-top: 6px; }
+  .ver { font-size: 10.5px; color: var(--faint); text-align: center; margin-top: 9px; }
+
+  /* 天气设置模式（?only=weather）：托盘进来只看天气，其余区块和托盘菜单重复，藏起来 */
+  body.only-weather .only-hide { display: none; }
+  body.only-weather { padding-top: 24px; }
+  body.only-weather #wx-card { margin-bottom: 0; }
+</style>
+</head>
+<body>
+  <div class="hd">
+    <h1 id="ttl">我的卜卜 · 设置</h1>
+    <p id="sub">把一只小萝卜，养在你的电脑桌面上</p>
+  </div>
+
+  <div class="card only-hide">
+    <div class="row">
+      <div class="label">大小<small>卜卜在桌面上的尺寸</small></div>
+      <div class="seg" id="sizes">
+        <button data-size="s">小</button>
+        <button data-size="m" class="on">中</button>
+        <button data-size="l">大</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="label">开机自启<small>开机后卜卜自己回来陪着你</small></div>
+      <div class="switch" id="autostart"><i></i></div>
+    </div>
+  </div>
+
+  <div class="card only-hide">
+    <div class="row play">
+      <div class="label">跟卜卜玩<small>点一下卜卜也能触发</small></div>
+      <div class="btn-row">
+        <button class="btn" id="say">说句话</button>
+        <button class="btn" id="cheer">应援 ✦</button>
+        <button class="btn" id="angry">惹生气</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="wx-card">
+    <div class="row">
+      <div class="label">显示天气<small>首次启动挂 1 分钟</small><small>每天 <b>18:00</b> 再报一次明天天气</small></div>
+      <div class="switch" id="weather-on"><i></i></div>
+    </div>
+    <div class="row">
+      <div class="label">天气城市<small>自动定位，点一下重新获取</small></div>
+      <button class="btn-city" id="wx-city">定位中…</button>
+    </div>
+    <div id="wx-wrap">
+      <div class="wx-empty" id="wx-empty">正在看看窗外…</div>
+      <div class="wx" id="wx" hidden>
+        <div class="wx-sec">
+          <span class="wx-tag">今天</span>
+          <span class="wx-desc" id="wx-d-desc">—</span>
+          <span class="wx-temp" id="wx-d-temp">—</span>
+          <span class="wx-sub" id="wx-d-sub"></span>
+        </div>
+        <div class="wx-sec">
+          <span class="wx-tag next">明天</span>
+          <span class="wx-desc" id="wx-t-desc">—</span>
+          <span class="wx-temp" id="wx-t-temp">—</span>
+          <span class="wx-sub" id="wx-t-sub"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card only-hide" id="reminders">
+    <div class="row" data-key="water">
+      <div class="label">喝水<small>8:00 起每 45 分钟</small></div>
+      <div class="switch"><i></i></div>
+    </div>
+    <div class="row" data-key="move">
+      <div class="label">起来动动<small>8:00 起每 60 分钟</small></div>
+      <div class="switch"><i></i></div>
+    </div>
+    <div class="row" data-key="toilet">
+      <div class="label">上厕所<small>8:00 起每 90 分钟</small></div>
+      <div class="switch"><i></i></div>
+    </div>
+    <div class="row">
+      <div class="label">提醒声音<small>到点播一句人声提示</small></div>
+      <div class="switch" id="sound-on"><i></i></div>
+    </div>
+    <div class="rule">
+      <span class="rule-ico">⏰</span>
+      <span>把 <b>8:00</b> 当零点往后整拍走：喝水 8:45、9:30…，动一动 9:00、10:00…，上厕所 9:30、11:00…。<b>12:00–14:00</b> 午休、夜里和清早都不打扰。</span>
+    </div>
+  </div>
+
+  <p class="hint only-hide">
+    点卜卜念歌词、点亮荧光棒应援；<b>4 秒内连点 5 下</b>他会炸毛；<b>长按 0.8 秒</b>回到这里。
+  </p>
+
+  <div class="ver">版本 <span id="ver">—</span></div>
+
+  <div class="foot only-hide">
+    <div class="made">Made with 🥕 by Lv Bobo</div>
+    <div class="legal">为五月天粉丝创作，不作任何商业用途<br>版权为五月天 / StayReal / 陈信宏所有</div>
+  </div>
+
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => [...document.querySelectorAll(s)];
+
+  /* 没有真桥时（浏览器里预览 / 截图）用一份假数据，方便看排版 */
+  const makeDemo = () => {
+    const listeners = { state: [], weather: [] };
+    const demoW = {
+      ok: true, city: "郑州", desc: "局部阵雨", temp: 13, feels: 11, min: 6, max: 15,
+      notice: "带伞", clothesShort: "毛衣+外套", humidity: 68, uv: 2, rain: 60,
+      wind: "东北风 3 级", tDesc: "多云", tMin: 6, tMax: 11, tTip: "明天有雨，出门带把伞，路上慢点",
+    };
+    setTimeout(() => {
+      listeners.weather.forEach((cb) => cb(demoW));
+      listeners.state.forEach((cb) => cb({
+        size: "m", autostart: true, reminders: ["water"], soundOn: true, weatherOn: true, version: "0.3.0",
+      }));
+    }, 200);
+    return {
+      getState: () => Promise.resolve({ size: "m", autostart: false, reminders: [], soundOn: true, weatherOn: true, version: "0.3.0" }),
+      onState: (cb) => listeners.state.push(cb),
+      onWeather: (cb) => listeners.weather.push(cb),
+      setSize: (v) => console.log("demo setSize", v),
+      setAutostart: (v) => console.log("demo setAutostart", v),
+      setReminders: (v) => console.log("demo setReminders", v),
+      setSoundOn: (v) => console.log("demo setSoundOn", v),
+      setWeatherOn: (v) => console.log("demo setWeatherOn", v),
+      refreshWeather: (v) => console.log("demo refreshWeather", v),
+      command: (v) => console.log("demo command", v),
+      close: () => console.log("demo close"),
+    };
+  };
+
+  /* 天气设置模式：托盘里那一项进来只看天气。大小、开机自启、提醒、应援
+     在托盘菜单里都能直接改，这里再摆一遍纯属重复。 */
+  const onlyWeather = new URLSearchParams(location.search).get("only") === "weather";
+  if (onlyWeather) {
+    document.body.classList.add("only-weather");
+    $("#ttl").textContent = "今日天气";
+    $("#sub").textContent = "今天和明天，出门前看一眼";
+    document.title = "卜卜 · 天气";
+  }
+
+  const demoMode = new URLSearchParams(location.search).has("demo");
+  const B = window.settingsBridge || (demoMode ? makeDemo() : null);
+  if (!B) return;
+
+  if (demoMode) setTimeout(() => {
+    // headless 截图的最小视口是 500px，用 w 参数把 body 锁到真实窗口宽度再看折行
+    const w = Number(new URLSearchParams(location.search).get("w"));
+    if (w) { document.body.style.width = w + "px"; document.body.style.margin = "0 auto"; }
+  }, 300);
+
+  function paint(st) {
+    if (!st) return;
+    if (st.size) $$("#sizes button").forEach((b) => b.classList.toggle("on", b.dataset.size === st.size));
+    if (typeof st.autostart === "boolean") $("#autostart").classList.toggle("on", st.autostart);
+    if (typeof st.soundOn === "boolean") $("#sound-on").classList.toggle("on", st.soundOn);
+    if (typeof st.weatherOn === "boolean") $("#weather-on").classList.toggle("on", st.weatherOn);
+    if (Array.isArray(st.reminders)) {
+      const on = new Set(st.reminders);
+      $$("#reminders [data-key]").forEach((row) => {
+        row.querySelector(".switch").classList.toggle("on", on.has(row.dataset.key));
+      });
+    }
+    if (st.version) $("#ver").textContent = st.version;
+  }
+
+  /* 天气详情：拿不到就显示一句人话，不留空壳 */
+  function paintWeather(w) {
+    const city = $("#wx-city");
+    if (!w || !w.ok) {
+      city.textContent = "点我重试";
+      $("#wx-empty").hidden = false;
+      $("#wx-empty").textContent = w && w.error ? `没拿到天气（${w.error}）` : "正在看看窗外…";
+      $("#wx").hidden = true;
+      return;
+    }
+    city.textContent = w.city || "本地";
+    $("#wx-empty").hidden = true;
+    $("#wx").hidden = false;
+
+    $("#wx-d-desc").textContent = w.desc || "多云";
+    $("#wx-d-temp").textContent = `${w.min}~${w.max}℃`;
+    $("#wx-d-sub").textContent = [`现在 ${w.temp}℃`, w.notice, w.clothesShort && `穿${w.clothesShort}`]
+      .filter(Boolean).join(" · ");
+
+    if (w.tDesc) {
+      $("#wx-t-desc").textContent = w.tDesc;
+      $("#wx-t-temp").textContent = `${w.tMin}~${w.tMax}℃`;
+      $("#wx-t-sub").textContent = w.tTip || "";
+    } else {
+      $("#wx-t-desc").textContent = "—";
+      $("#wx-t-temp").textContent = "还没拿到";
+      $("#wx-t-sub").textContent = "";
+    }
+  }
+
+  B.getState().then((st) => { paint(st); }).catch(() => {});
+  B.onState(paint);
+  B.onWeather(paintWeather);
+
+  /* ---------- 交互 ---------- */
+  $$("#sizes button").forEach((b) => b.addEventListener("click", () => {
+    $$("#sizes button").forEach((x) => x.classList.remove("on"));
+    b.classList.add("on");
+    B.setSize(b.dataset.size);
+  }));
+
+  const toggle = (el, fn) => el.addEventListener("click", () => {
+    const on = !el.classList.contains("on");
+    el.classList.toggle("on", on);
+    fn(on);
+  });
+
+  toggle($("#autostart"), (on) => B.setAutostart(on));
+  toggle($("#sound-on"), (on) => B.setSoundOn(on));
+  toggle($("#weather-on"), (on) => B.setWeatherOn(on));
+
+  $$("#reminders [data-key]").forEach((row) => {
+    toggle(row.querySelector(".switch"), () => {
+      const keys = $$("#reminders [data-key]")
+        .filter((r) => r.querySelector(".switch").classList.contains("on"))
+        .map((r) => r.dataset.key);
+      B.setReminders(keys);
+    });
+  });
+
+  $("#wx-city").addEventListener("click", () => {
+    $("#wx-city").textContent = "定位中…";
+    B.refreshWeather(true);
+  });
+
+  $("#say").addEventListener("click", () => B.command("say"));
+  $("#cheer").addEventListener("click", () => B.command("cheer"));
+  $("#angry").addEventListener("click", () => B.command("angry"));
+})();
+</script>
+</body>
+</html>

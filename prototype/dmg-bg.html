@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 640px; height: 400px; overflow: hidden; }
+  /* 导出 2 倍图时把整页放大，文字跟着重新栅格化，不糊 */
+  #stage {
+    width: 640px; height: 400px; position: relative; overflow: hidden;
+    transform: scale(var(--s, 1)); transform-origin: top left;
+    font-family: "PingFang SC", "Hiragino Sans GB", sans-serif;
+    background: #FFFCF6;
+  }
+  /* 极淡的圆点底纹，铺满但不抢戏 */
+  .dots { position: absolute; inset: 0;
+    background-image: radial-gradient(#E8DFD0 1.1px, transparent 1.1px);
+    background-size: 16px 16px; opacity: .5; }
+  /* 中间暖色光斑，把视线聚到拖拽路径上 */
+  .glow { position: absolute; left: 70px; top: 0px; width: 500px; height: 310px;
+    background: radial-gradient(closest-side, #FFEDD3 0%, rgba(255,237,211,0) 100%);
+    opacity: .9; }
+  svg { position: absolute; left: 0; top: 0; }
+
+  /* 主文案：字号拉到 23px、颜色压深，一眼就看到 */
+  .title { position: absolute; left: 0; right: 0; top: 268px;
+    text-align: center; font-size: 23px; font-weight: 600;
+    color: #4A3928; letter-spacing: 1px; }
+
+  /* 副文案：右键提示收成一句，装进浅色药丸里，单独拎出来 */
+  .hint { position: absolute; left: 50%; transform: translateX(-50%); top: 316px;
+    padding: 7px 17px 8px; border-radius: 999px;
+    background: #FFF7E9; border: 1px solid #F2E0C3;
+    font-size: 13px; color: #93795D; white-space: nowrap; }
+  .hint b { font-weight: 600; color: #7A5E42; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="dots"></div>
+  <div class="glow"></div>
+
+  <svg width="640" height="400" viewBox="0 0 640 400" fill="none">
+    <!-- 手绘感箭头：一根微微起伏的线 + 两撇箭头，像随手画的 -->
+    <path d="M264 160 C 298 151, 328 169, 364 160"
+          stroke="#E8894A" stroke-width="5" stroke-linecap="round" opacity=".9"/>
+    <path d="M350 147 L 370 160 L 350 173"
+          stroke="#E8894A" stroke-width="5" stroke-linecap="round"
+          stroke-linejoin="round" opacity=".9"/>
+  </svg>
+
+  <div class="title">把卜卜拖进「应用程序」</div>
+  <div class="hint">首次打开若被拦，<b>右键点图标选「打开」</b></div>
+</div>
+</body>
+</html>

@@ -1,0 +1,40 @@
+# ---------- 依赖 ----------
+node_modules/
+mobile/node_modules/
+
+# ---------- 构建产物（体积大、可重建） ----------
+release/
+/mobile/dist/
+/mobile/android/.gradle/
+/mobile/android/build/
+/mobile/android/app/build/
+/mobile/android/capacitor-cordova-android-plugins/
+/mobile/android/.externalNativeBuild/
+/mobile/android/.cxx/
+*.apk
+*.aab
+*.dmg
+*.part1
+*.part2
+
+# ---------- 密钥与凭据（绝对不要提交） ----------
+mobile/.gitee-token
+mobile/.gitee-repo
+*.keystore
+*.jks
+*.p12
+keystore.properties
+local.properties
+.env
+.env.*
+
+# ---------- 系统 / 工具 ----------
+*.log
+.DS_Store
+.workbuddy/
+.wbapp_*.genie
+tools/.venv-dmg/
+__pycache__/
+*.pyc
+.idea/
+*.iml

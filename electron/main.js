@@ -1,0 +1,1539 @@
+/* ===== 卜卜桌宠 · Electron 主进程 =====
+   窗口：无边框 / 全透明 / 置顶 / 不占任务栏 / 拖拽即移动窗口 / 空白处点击穿透
+   托盘：说句话、动一动、惹它生气、尺寸（小中大）、定时提醒、开机自启、退出
+*/
+
+const {
+  app, BrowserWindow, Tray, Menu, ipcMain, screen, session, shell,
+  globalShortcut, nativeImage, Notification, powerMonitor,
+} = require("electron");
+const path = require("node:path");
+const fs = require("node:fs");
+const { spawn } = require("node:child_process");
+const weather = require("./weather");
+const beats = require("./beats");
+const cache = require("./cache");
+const update = require("./update");
+const install = require("./install");
+
+const appVersion = () => { try { return app.getVersion(); } catch { return "0.0.0"; } };
+
+const SIZES = { s: 85, m: 108, l: 133 };   // 画布宽度，与 prototype/pet.js 的 SIZES 保持一致
+const REMINDERS = {
+  water: "喝水 · 8:00 起每 45 分钟",
+  move: "起身动动 · 8:00 起每 60 分钟",
+  toilet: "上厕所 · 8:00 起每 90 分钟",
+};
+/* 提醒节拍：每天 8:00 当零点，之后按 45 / 60 / 90 分钟整点走。
+   与移动端 ReminderScheduler 同一套规则 —— 不管什么时候开开关、重开几次应用，
+   响的时刻都固定在同一批时间点上，不会越拖越偏。 */
+const EVERY = { water: 45 * 60_000, move: 60 * 60_000, toilet: 90 * 60_000 };
+
+const isMac = process.platform === "darwin";
+const SMOKE = !!process.env.PET_SMOKE;
+
+let win = null;
+let settingsWin = null;
+let tray = null;
+let lastWeather = null;   // 最近一次拿到的天气，设置页直接复用，不重复请求
+let dragOffset = null;
+let cursorTimer = null;
+let remindTimer = null;
+let ignoring = null;
+let quitting = false;
+
+/* ---------- 物理引擎状态（对应移动端 PetService.DragHost）----------
+   窗口位置由主进程驱动：拖动时采样速度，松手后逐帧积分重力/反弹/贴边。
+   坐标用浮点 px/py 累积，lp.x/lp.y 是窗口左上角绝对像素。 */
+const PHYS = {
+  G: 9400,             // 重力加速度 px/s²
+  MAX_V: 9000,         // 速度上限
+  REST: 0.34,          // 地面弹性
+  WALL_REST: 0.42,     // 撞左右墙弹性
+  CEIL_REST: 0.26,     // 撞顶弹性（闷）
+  STOP_VX: 60,         // 静止判据
+  AIR: 0.55,           // 横向空气阻力系数
+  FRICTION: 7,         // 地面摩擦系数
+  SNAP: 26,            // 贴边吸附像素
+  FLOOR_MARGIN: -15,   // 底部偏移：负值=落地时窗口底探到 Dock 上沿下方，让身体更贴近 Dock（约半个缨子高度）
+  TOP_PAD: 0,          // 顶部补偿：窗口已改小，窗口顶即≈宠物头顶，无需再越界（macOS 本身把窗口钳在菜单栏下沿）
+};
+let phys = null;         // 运行中的物理体
+let physTimer = null;    // 逐帧循环句柄
+let lastDragPoint = null; // 拖动采样：{x,y,t}
+let dragVel = null;       // 拖动采样速度：{vx,vy}
+
+/* ---------- 窗口尺寸换算：宠物画布 300×420 ----------
+   高度 = 画布高 + 顶部 BUBBLE_ROOM（气泡向上生长所需空间）+ 底部 6。
+
+   顶部空间是气泡的硬上限，量出来的数（m 档，12.6px / 行高 19.53）：
+     气泡底边固定，每多一行就往上顶 19.5px；
+     3 行 = 76.5px，正好把这 72px 用完（实测 top = -1.3，已被窗口裁到顶）。
+   所以旧的 72 只够 3 行，第 4 行必定被裁——这也是「超过三四行就显示不全」的根因，
+   靠缩字号只是把 3 行的余量挤出来，字越小越难看且总有到头的时候。
+   现在留 124 = 5 行（76.5 + 19.5×2 + 尾巴 6 + 余量），常规 3 行气泡上方还有一整行呼吸空间，
+   极端长文案（长城市名 + 长天气描述 + 两条提醒）折到 5 行也不再被裁。
+   窗口往上多出来的部分是透明的，鼠标不在宠物身上时本来就穿透（见 pet:ignore），不影响点桌面。 */
+const BUBBLE_ROOM = 124;
+function windowSize(petW) {
+  return { width: 264, height: Math.round((petW * 420) / 300) + BUBBLE_ROOM };
+}
+
+/* ---------- 物理边界：以主屏 workArea 为准（已扣除菜单栏/Dock）----------
+   macOS 上 workArea 底部就是 Dock 上沿，顶部是菜单栏下沿(y=30)。
+   窗口已改小到≈宠物本体大小，所以窗口四边基本就是宠物本体四边，
+   只需再补偿「宠物画布内部」的透明留白（素材 bbox 从画布 ~10% 处开始）。 */
+function bounds() {
+  const wa = screen.getPrimaryDisplay().workArea;
+  const [w, h] = win ? win.getSize() : [264, 300];
+  const st = readState();
+  const petW = SIZES[st.size] || SIZES.m;          // 当前宠物画布宽
+  const sidePad = Math.round((w - petW) / 2) + Math.round(petW * 0.107);  // 窗口左右留白 + 画布内透明边(32/300)
+  return {
+    x: wa.x - sidePad,                             // 左墙：窗口可越界，让宠物本体左缘贴屏幕左
+    y: wa.y - PHYS.TOP_PAD,                        // 天花板：窗口顶=菜单栏下沿(macOS 已钳制 y≥wa.y)
+    maxX: wa.x + wa.width - w + sidePad,           // 右墙：宠物本体右缘贴屏幕右
+    maxY: wa.y + wa.height - h,                    // 地面 = Dock 上沿（再留 FLOOR_MARGIN）
+    snap: PHYS.SNAP,
+  };
+}
+
+/* ---------- 物理体：松手后由主进程逐帧积分 ---------- */
+function launchPhysics(vx, vy) {
+  const b = bounds();
+  const [x, y] = win.getPosition();
+  const body = {
+    px: x, py: y,                  // 浮点位置
+    vx, vy,
+    state: 0,                      // 0=空中 1=地面滑行
+    bounces: 0,
+    stuck: 0,                      // -1 左 / 1 右 / 0 无
+    lastT: Date.now(),
+    // 挤压回弹（squash & stretch）
+    sx: 1, sy: 1, sxv: 0, syv: 0,
+  };
+  // 极小速度直接忽略，避免一直蠕动
+  if (Math.abs(body.vx) < 40) body.vx = 0;
+  if (Math.abs(body.vy) < 120) body.vy = 0;
+  body.vx = Math.max(-PHYS.MAX_V, Math.min(PHYS.MAX_V, body.vx));
+  body.vy = Math.max(-PHYS.MAX_V, Math.min(PHYS.MAX_V, body.vy));
+
+  phys = body;
+  startPhysLoop();
+  return body;
+}
+
+function startPhysLoop() {
+  if (physTimer) return;
+  physTimer = setInterval(() => {
+    if (!phys || !win || win.isDestroyed()) { stopPhysLoop(); return; }
+    stepPhysics(phys);
+  }, 1000 / 60);
+}
+
+function stopPhysLoop() {
+  clearInterval(physTimer);
+  physTimer = null;
+  // 无论从哪条路径停循环，都把渲染层 scale 复位，避免压扁态残留
+  if (win && !win.isDestroyed()) {
+    win.webContents.send("pet:physics", { sx: 1, sy: 1 });
+  }
+  phys = null;
+}
+
+function stepPhysics(body) {
+  const now = Date.now();
+  let dt = (now - body.lastT) / 1000;
+  body.lastT = now;
+  if (dt <= 0) dt = 1 / 60;
+  if (dt > 0.034) dt = 0.034;     // 掉帧别穿墙
+
+  const b = bounds();
+
+  if (body.state === 0) {
+    body.vy += PHYS.G * dt;
+    if (body.vy > PHYS.MAX_V) body.vy = PHYS.MAX_V;
+    body.vx *= (1 - PHYS.AIR * dt);
+    body.px += body.vx * dt;
+    body.py += body.vy * dt;
+  } else {
+    body.px += body.vx * dt;
+    body.vx *= (1 - PHYS.FRICTION * dt);
+    if (Math.abs(body.vx) < PHYS.STOP_VX) {
+      body.vx = 0;
+      // 落地压扁后要等 squash&stretch 弹簧回弹到 (1,1) 再停，
+      // 否则 scale 会卡在压扁态，永远不复原。
+      if (!springBusy(body)) {
+        savePos();
+        stopPhysLoop();
+      }
+    }
+  }
+
+  // 左右墙
+  if (body.px <= b.x) {
+    body.px = b.x;
+    if (Math.abs(body.vx) > 700) {
+      body.vx = -body.vx * PHYS.WALL_REST;
+      kick(body, Math.min(0.7, Math.abs(body.vx) / 3200));
+    } else body.vx = 0;
+  } else if (body.px >= b.maxX) {
+    body.px = b.maxX;
+    if (Math.abs(body.vx) > 700) {
+      body.vx = -body.vx * PHYS.WALL_REST;
+      kick(body, Math.min(0.7, Math.abs(body.vx) / 3200));
+    } else body.vx = 0;
+  }
+
+  // 天花板
+  if (body.py <= b.y) {
+    body.py = b.y;
+    const hit = -body.vy;
+    if (hit > 600) {
+      body.vy = hit * PHYS.CEIL_REST;
+      body.vx *= 0.88;
+      kick(body, Math.min(0.5, hit / 6000));
+    } else if (body.vy < 0) body.vy = 0;
+  }
+
+  // 地面（Dock 上沿）
+  const floor = b.maxY - PHYS.FLOOR_MARGIN;
+  if (body.py >= floor) {
+    body.py = floor;
+    if (body.state === 0) {
+      const impact = body.vy;
+      if (impact > 700) {
+        body.vy = -impact * PHYS.REST;
+        body.vx *= 0.66;
+        body.bounces++;
+        kick(body, Math.min(1.15, impact / 3800));
+        win.webContents.send("pet:command", `land:${Math.min(1, impact / 3800)}`);
+      } else {
+        body.vy = 0;
+        body.state = 1;
+        kick(body, 0.22);
+        if (body.bounces === 0) win.webContents.send("pet:command", `land:${Math.min(1, impact / 3800)}`);
+      }
+    }
+  }
+
+  // 贴边眼神：靠近左右墙时让渲染层眼神往中间瞟
+  const stuckNow = body.px <= b.x + 2 ? -1 : (body.px >= b.maxX - 2 ? 1 : 0);
+  if (stuckNow !== body.stuck) {
+    body.stuck = stuckNow;
+    win.webContents.send("pet:command", `stick:${stuckNow}`);
+  }
+
+  win.setPosition(Math.round(body.px), Math.round(body.py), false);
+
+  // 挤压回弹弹簧
+  springStep(body, dt);
+}
+
+function kick(body, power) {
+  body.syv -= 8.5 * power;
+  body.sxv += 5.5 * power;
+  if (!physTimer) startPhysLoop();
+}
+
+function springBusy(body) {
+  return Math.abs(body.sx - 1) > 0.002 || Math.abs(body.sy - 1) > 0.002
+    || Math.abs(body.sxv) > 0.02 || Math.abs(body.syv) > 0.02;
+}
+
+function springStep(body, dt) {
+  let ty = 1, tx = 1;
+  if (body.state === 0) {
+    const s = Math.min(0.075, Math.abs(body.vy) / 95000);
+    ty = 1 + s;
+    tx = 1 - s * 0.75;
+  }
+  body.syv += (ty - body.sy) * 250 * dt - body.syv * 15 * dt;
+  body.sy += body.syv * dt;
+  body.sxv += (tx - body.sx) * 250 * dt - body.sxv * 15 * dt;
+  body.sx += body.sxv * dt;
+  body.sy = Math.max(0.6, Math.min(1.2, body.sy));
+  body.sx = Math.max(0.6, Math.min(1.2, body.sx));
+  // 把挤压比例发给渲染层做 squash & stretch 表演
+  win.webContents.send("pet:physics", { sx: body.sx, sy: body.sy });
+}
+
+function savePos() {
+  if (!win) return;
+  const [wx, wy] = win.getPosition();
+  writeState({ x: wx, y: wy });
+}
+
+/* ---------- 状态存取 ---------- */
+const statePath = () => path.join(app.getPath("userData"), "pet-state.json");
+
+function readState() {
+  try {
+    return JSON.parse(fs.readFileSync(statePath(), "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function writeState(patch) {
+  try {
+    fs.mkdirSync(app.getPath("userData"), { recursive: true });
+    fs.writeFileSync(statePath(), JSON.stringify({ ...readState(), ...patch }, null, 2));
+  } catch {
+    /* 写不进去不影响使用 */
+  }
+}
+
+/* ---------- 窗口 ---------- */
+function createWindow() {
+  const st = readState();
+  const querySize = process.env.PET_SMOKE_QUERY
+    ? new URLSearchParams(process.env.PET_SMOKE_QUERY).get("size")
+    : null;
+  const petW = SIZES[querySize] || SIZES[st.size] || SIZES.m;
+  const { width, height } = windowSize(petW);
+  const { workArea } = screen.getPrimaryDisplay();
+  const x = Number.isFinite(st.x) ? st.x : workArea.x + workArea.width - width - 12;
+  // 底部对齐 workArea 上沿（Mac 上就是 Dock 上沿）；存过位置的沿用存的，
+  // 但要按「新窗口高度」再夹一次：BUBBLE_ROOM 加高后窗口上边长高 52px，
+  // 老 state 里的 y 直接沿用会让窗口底边掉到 Dock 下面，宠物跟着沉下去半截。
+  const bottomY = workArea.y + workArea.height - height - PHYS.FLOOR_MARGIN;
+  const y = Math.min(Number.isFinite(st.y) ? st.y : bottomY, bottomY);
+
+  win = new BrowserWindow({
+    width,
+    height,
+    x,
+    y,
+    transparent: true,
+    backgroundColor: "#00000000",
+    frame: false,
+    hasShadow: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+
+  win.setAlwaysOnTop(true, "screen-saver");
+  if (isMac) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+  const query = { app: "1" };
+  if (process.env.PET_SMOKE_QUERY) {
+    new URLSearchParams(process.env.PET_SMOKE_QUERY).forEach((v, k) => { query[k] = v; });
+  }
+  win.loadFile(path.join(__dirname, "..", "prototype", "index.html"), { query });
+
+  win.webContents.on("did-finish-load", () => {
+    // 启动参数里已经指定尺寸时以参数为准（调试/截图用）
+    if (!("size" in query)) win.webContents.send("pet:command", `size:${st.size || "m"}`);
+    const on = Array.isArray(st.reminders) ? st.reminders.join(",") : "";
+    if (on) win.webContents.send("pet:command", `remind:${on}`);
+    broadcastState();
+    // 开场白说完再把今天的天气挂上去（每天只挂一次）
+    setTimeout(autoWeatherOnce, 4200);
+  });
+
+  win.once("ready-to-show", () => {
+    win.showInactive();
+    // 全局鼠标位置：瞳孔要跟着鼠标转，但窗口只有一小块，得由主进程喂坐标
+    clearInterval(cursorTimer);
+    cursorTimer = setInterval(() => {
+      if (!win || win.isDestroyed() || !win.isVisible()) return;
+      const c = screen.getCursorScreenPoint();
+      const [wx, wy] = win.getPosition();
+      const b = win.getBounds();
+      const display = screen.getDisplayNearestPoint({ x: wx, y: wy });
+      win.webContents.send("pet:cursor", {
+        x: c.x, y: c.y, wx, wy,
+        width: b.width, screenW: display.workArea.x + display.workArea.width,
+      });
+    }, 60);
+    if (SMOKE) {
+      setTimeout(async () => {
+        if (process.env.PET_SMOKE_JS) {
+          try {
+            const r = await win.webContents.executeJavaScript(process.env.PET_SMOKE_JS);
+            console.log("SMOKE_JS_RESULT", JSON.stringify(r));
+          } catch (e) {
+            console.error("SMOKE_JS_ERROR", e.message);
+          }
+        }
+        const img = await win.webContents.capturePage();
+        fs.writeFileSync(process.env.PET_SMOKE, img.toPNG());
+        quitting = true;
+        app.quit();
+      }, Number(process.env.PET_SMOKE_DELAY || 2600));
+    }
+  });
+
+  win.on("closed", () => {
+    clearInterval(cursorTimer);
+    cursorTimer = null;
+    win = null;
+  });
+
+  win.on("moved", () => {
+    if (!win || dragOffset || phys) return;   // 拖动中/物理飞行中不写盘，落定后再存
+    const [wx, wy] = win.getPosition();
+    writeState({ x: wx, y: wy });
+  });
+}
+
+/* ---------- 状态广播：把当前状态推给宠物窗和设置窗 ---------- */
+function statePayload() {
+  const st = readState();
+  return {
+    size: st.size || "m",
+    autostart: app.getLoginItemSettings().openAtLogin,
+    reminders: Array.isArray(st.reminders) ? st.reminders : [],
+    remindWindow: st.remindWindow !== false,   // 默认开
+    soundOn: st.soundOn !== false,             // 提醒声音，默认开
+    weatherOn: st.weatherOn !== false,         // 显示天气，默认开
+    version: appVersion(),
+  };
+}
+
+function broadcastState() {
+  const payload = statePayload();
+  win?.webContents.send("pet:state", payload);
+  settingsWin?.webContents.send("settings:state", payload);
+}
+
+/* ---------- 提醒调度：8:00 起算的整节拍 + 午休静默 ----------
+   节拍规则全在 beats.js 里（和移动端同一套），这里只管「到点就叫他」。 */
+const beatAt = {};      // key -> 下次触发时间戳
+
+function scheduleReminders() {
+  clearInterval(remindTimer);
+  const keys = (readState().reminders || []).filter((k) => EVERY[k]);
+  for (const k of Object.keys(beatAt)) if (!keys.includes(k)) delete beatAt[k];
+  if (!keys.length || !win) return;
+  const now = Date.now();
+  for (const k of keys) if (!beatAt[k] || beatAt[k] <= now) beatAt[k] = beats.nextBeat(k, now);
+
+  // 20 秒巡一次：比 1 分钟细，节拍点不会因为巡检间隔错过
+  remindTimer = setInterval(() => {
+    const t = Date.now();
+    for (const k of keys) {
+      if (t < beatAt[k]) continue;
+      const late = t - beatAt[k];
+      beatAt[k] = beats.nextBeat(k, t + 1000);       // 先算下一次，避免重复触发
+      // 睡了一觉 / 合盖几个小时醒来，别把错过的节拍一条条补出来
+      // （原来三条会在 20 秒间隔里连着炸三次，看着就像"同时弹了三个"）
+      if (late > 2 * 60_000) continue;
+      console.log(`[remind] 响一次 ${k}（${new Date(t).toLocaleTimeString("zh-CN")}）`);
+      win?.webContents.send("pet:command", `remind:fire:${k}`);
+      writeState({ remindFired: { ...(readState().remindFired || {}), [k]: t } });
+      break;                                   // 一次只叫一个，别三件事挤一起
+    }
+  }, 20 * 1000);
+}
+
+/* 开关只改状态，不主动响一次。
+   以前开一条提醒会 1.5 秒后补发一次 remind:fire 当「确认」，实测点一下就弹提醒，
+   像误触 —— 用户要的是「到点才叫」，不是「刚勾上就叫」。
+   生效反馈改由菜单里的「下次 11:45」给：勾上后主进程会推新状态，时间立刻刷新。 */
+
+
+/* ---------- 天气 ----------
+   头顶挂三行气泡（与移动端同一套文案），托盘随时可再叫一次；
+   另外每天 18:00 弹一条系统通知讲明天，跟手机上的节奏一致。 */
+let tomorrowTimer = null;
+
+const todayKey = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+};
+
+async function showWeather(force = true) {
+  const d = await weather.fetchWeather({ force });
+  if (!d.ok) {
+    win?.webContents.send("pet:command", `weather:没拿到天气（${d.error}），过会儿再试试～`);
+    return null;
+  }
+  lastWeather = d;
+  win?.webContents.send("pet:command", `weather:${d.text}`);
+  settingsWin?.webContents.send("settings:weather", d);
+  return d;
+}
+
+/** 设置页要的天气：有内存缓存就直接给，点城市时才强制重拉 */
+async function weatherForSettings(force = false) {
+  const d = lastWeather && !force ? lastWeather : await weather.fetchWeather({ force });
+  if (d && d.ok) {
+    lastWeather = d;
+    settingsWin?.webContents.send("settings:weather", d);
+  }
+  return d;
+}
+
+/** 每天首次启动自动挂一次，之后靠托盘手动叫 */
+async function autoWeatherOnce() {
+  const st = readState();
+  if (st.weatherOn === false) return;            // 关掉显示天气就一声不吭
+  if (st.weatherDay === todayKey()) return;
+  const d = await showWeather(false);
+  if (d) writeState({ weatherDay: todayKey() });
+}
+
+/** 每天 18:00 播报明天（通知），错过就等明天 */
+function scheduleTomorrowReport() {
+  clearTimeout(tomorrowTimer);
+  const now = new Date();
+  const next = new Date(now);
+  next.setHours(18, 0, 0, 0);
+  if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+  tomorrowTimer = setTimeout(async () => {
+    if (readState().weatherOn !== false) {
+      const d = await weather.fetchWeather({ force: false });
+      if (d.ok && d.tomorrowText && Notification.isSupported()) {
+        lastWeather = d;
+        settingsWin?.webContents.send("settings:weather", d);
+        new Notification({
+          title: "明天出门前先看一眼",
+          body: d.tomorrowText,
+        }).show();
+      }
+    }
+    scheduleTomorrowReport();
+  }, next.getTime() - now.getTime());
+}
+
+/** 托盘里手动预览一次 18:00 的那条通知（不用真等到晚上） */
+async function previewTomorrow() {
+  const d = await weather.fetchWeather({ force: false });
+  if (!d.ok) {
+    win?.webContents.send("pet:command", `weather:没拿到天气（${d.error}），过会儿再试试～`);
+    return;
+  }
+  if (Notification.isSupported()) {
+    new Notification({ title: "明天出门前先看一眼", body: d.tomorrowText }).show();
+  }
+}
+
+/* ---------- 设置窗口 ----------
+   宠物窗是 screen-saver 层级的置顶窗，会盖住设置页；打开设置时先把它降下来，
+   关掉设置再抬回去，否则按钮点不到（手机上也是同一类问题）。
+
+   两种模式：
+   - 完整设置（长按卜卜 / ⌘,）：大小、开机自启、跟卜卜玩、天气、提醒
+   - 天气设置（托盘里那一项）：只显示天气那块。托盘菜单里已经有大小、提醒、
+     应援这些开关了，再摆一遍是重复，而且用户从状态栏点进来多半只想看天气。
+   高度按内容量：完整模式 800（四张卡），天气模式量过实高约 337（标题 45 + 卡片 229
+   + 版本行），给 380 就行；之前顶 560 会剩一大片空白，像没加载完。 */
+const SETTINGS_H = { full: 800, weather: 380 };
+
+function settingsPage(w, only) {
+  w.loadFile(path.join(__dirname, "..", "prototype", "settings.html"),
+    only ? { query: { only } } : {});
+}
+
+function openSettings(opts = {}) {
+  const only = opts.only === "weather" ? "weather" : "";
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    // 已经开着：同一模式就只抬到前面；换了模式要重载页面并调整高度
+    if (settingsWin.__only !== only) {
+      settingsWin.__only = only;
+      settingsWin.setSize(420, SETTINGS_H[only || "full"]);
+      settingsPage(settingsWin, only);
+    }
+    settingsWin.show();
+    settingsWin.focus();
+    return;
+  }
+  if (win && !win.isDestroyed()) win.setAlwaysOnTop(false);
+
+  settingsWin = new BrowserWindow({
+    width: 420,
+    height: SETTINGS_H[only || "full"],
+    minWidth: 360,
+    minHeight: 360,
+    title: only === "weather" ? "我的卜卜 · 天气" : "我的卜卜 · 设置",
+    backgroundColor: "#fdf9f2",
+    show: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    ...(isMac ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 13, y: 15 } } : {}),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  settingsWin.__only = only;
+  settingsPage(settingsWin, only);
+  settingsWin.once("ready-to-show", () => {
+    settingsWin.show();
+    settingsWin.focus();
+  });
+  settingsWin.webContents.on("did-finish-load", () => {
+    broadcastState();
+    weatherForSettings(false);
+  });
+  settingsWin.on("closed", () => {
+    settingsWin = null;
+    if (win && !win.isDestroyed()) win.setAlwaysOnTop(true, "screen-saver");
+  });
+}
+
+/* ---------- 尺寸切换 ---------- */
+function applySize(key) {
+  if (!SIZES[key] || !win) return;
+  stopPhysLoop();
+  const { width, height } = windowSize(SIZES[key]);
+  const b = win.getBounds();
+  const cx = b.x + b.width / 2;
+  const bb = { x: 0, maxY: screen.getPrimaryDisplay().workArea.y + screen.getPrimaryDisplay().workArea.height };
+  win.setBounds({
+    x: Math.round(cx - width / 2),
+    y: Math.min(b.y + b.height - height, bb.maxY - height - PHYS.FLOOR_MARGIN),
+    width,
+    height,
+  });
+  writeState({ size: key });
+  win.webContents.send("pet:command", `size:${key}`);
+  broadcastState();
+  refreshTrayMenus();
+}
+
+/* ---------- 缓存清理：常驻进程的自我保养 ----------
+   桌宠开机就起、一天挂到晚，Chromium 会慢慢在 userData 下堆 HTTP 缓存、JS 字节码缓存、
+   GPU 着色器缓存（各目录的枚举在 cache.js 里）。这些不影响功能，但体积上去以后
+   启动变慢、切尺寸时首帧会顿。所以给一条手动入口 + 一条自动巡检：
+     · 托盘「清理缓存（12.4 MB）」点一下清，清完弹通知说释放了多少
+     · 每 6 小时量一次，超过阈值才清（清一次会有轻微首帧抖动，没必要天天空清）
+   两条腿：session API 清网络/字节码/站点数据，GPU 那几个目录只能删（Chromium 会重建）。
+   也绝不碰 pet-state.json：位置、提醒开关、天气开关都在里面。 */
+const CLEAN_EVERY = 6 * 60 * 60_000;        // 6 小时
+const CLEAN_OVER = 80 * 1024 * 1024;        // 超过 80MB 才自动清
+const MEM_EVERY = 30 * 60_000;              // 内存采样间隔
+const MEM_OVER = 500 * 1024 * 1024;         // 整个 app 常驻内存超过 500MB 才动手（正常 ~170MB）
+let cacheBytesNow = -1;                      // -1 = 还没量过
+let cleanTimer = null;
+let memTimer = null;
+let memHits = 0;                             // 连续几次采样超标，单次超标多半是动画/天气峰值
+
+const userDataDir = () => app.getPath("userData");
+
+function refreshCacheSize() {
+  try {
+    cacheBytesNow = cache.total(userDataDir());
+  } catch {
+    cacheBytesNow = -1;
+  }
+  return cacheBytesNow;
+}
+
+function cacheLabel() {
+  // 还没量过、或者本来就是空的，就别在菜单里写「0 B」，看着像坏了
+  return cacheBytesNow > 0 ? `清理缓存（${cache.fmt(cacheBytesNow)}）` : "清理缓存";
+}
+
+/** 清一次，返回释放的字节数（清不出来就返回 0） */
+async function clearCaches(reason = "manual") {
+  const before = refreshCacheSize();
+  try {
+    const ses = session.defaultSession;
+    await ses.clearCache();                 // HTTP 缓存
+    await ses.clearCodeCaches({});          // V8 字节码缓存（Code Cache）
+    ses.clearHostResolverCache?.();         // DNS 解析缓存
+    // 站点数据只清 Service Worker / Cache Storage，不动 cookies 和 localstorage：
+    // 设置本来就存在 userData 根的 pet-state.json 里，清这些不丢东西，
+    // 但留着 cookies 是为了以后真要接登录不被踹下线。
+    await ses.clearStorageData({ storages: ["serviceworkers", "cachestorage"] });
+  } catch (e) {
+    console.warn("[cache] session 清理失败", reason, e && e.message);
+  }
+  // GPU 侧那堆目录 API 清不到，只能删；删不动就跳过，不影响这次清理的结果
+  const gpu = cache.removeDirs(userDataDir(), cache.GPU_DIRS);
+  if (gpu.failed) console.warn(`[cache] ${gpu.failed} 个 GPU 缓存目录被占用，下轮再试`);
+
+  const after = refreshCacheSize();
+  const freed = before > 0 && after >= 0 ? Math.max(0, before - after) : gpu.freed;
+  console.log(`[cache] ${reason} 清理完成，释放 ${cache.fmt(freed)}（剩 ${cache.fmt(Math.max(0, after))}）`);
+  refreshTrayMenus();
+  return freed;
+}
+
+function notifyCleaned(freed, how = "手动") {
+  if (!Notification.isSupported()) return;
+  const body = freed > 0
+    ? `释放了 ${cache.fmt(freed)} 缓存，卜卜继续轻快跑着`
+    : "本来就没攒下多少缓存，不用清";
+  new Notification({ title: `${how}清理完了`, body }).show();
+}
+
+/* 内存守护：常驻进程最怕的不是缓存而是内存慢慢涨。
+   正常整机占用约 170MB（主进程 52 + GPU 46 + 渲染 56 + 网络/音频 8），
+   连两次采样都过 500MB 就说明渲染进程憋住了 —— 清缓存 + 重载渲染进程，
+   相当于给宠物窗口「重启」一次，比一路涨到系统开始换页强。 */
+function appMemoryBytes() {
+  try {
+    return app.getAppMetrics().reduce((s, p) => s + (p.memory?.workingSetSize || 0) * 1024, 0);
+  } catch {
+    return 0;
+  }
+}
+
+function startCacheGuard() {
+  clearInterval(cleanTimer);
+  clearInterval(memTimer);
+
+  // 开机后 1 分钟先量一次（别跟启动抢 IO），攒太多了顺手清掉
+  setTimeout(() => {
+    refreshCacheSize();
+    refreshTrayMenus();
+    if (cacheBytesNow > CLEAN_OVER) clearCaches("boot");
+  }, 60_000);
+
+  cleanTimer = setInterval(async () => {
+    const bytes = refreshCacheSize();
+    refreshTrayMenus();
+    if (bytes <= CLEAN_OVER) return;
+    const freed = await clearCaches("auto");
+    notifyCleaned(freed, "自动");
+  }, CLEAN_EVERY);
+
+  memTimer = setInterval(async () => {
+    const mem = appMemoryBytes();
+    if (mem <= MEM_OVER) { memHits = 0; return; }
+    memHits += 1;
+    console.warn(`[mem] 占用 ${cache.fmt(mem)}，第 ${memHits} 次超标`);
+    if (memHits < 2) return;
+    memHits = 0;
+    await clearCaches("mem");
+    if (win && !win.isDestroyed()) win.webContents.reload();
+    console.log("[mem] 已重载渲染进程");
+  }, MEM_EVERY);
+}
+
+/* ---------- 更新检查 ----------
+   清单放在 Gitee 仓库根目录（pc-mac-update.json），和移动端 update-release.json 同一套路：
+   发布脚本打包上传后顺手写这份清单，App 拉下来比版本号。
+
+   交互上不再靠系统通知打头：托盘「检查更新」直接开一个小窗口，窗口里把
+   "检查中 / 有新版本 / 下载进度 / 正在安装 / 已是最新 / 失败" 六种状态画清楚。
+   自动检查（启动后 45 秒、之后每天）仍然静默，发现了才弹一条通知，点通知开同一个窗口。
+
+   装的部分交给 install.js：挂载 dmg → ditto 到 /Applications → 覆盖 → 重启。 */
+// PET_UPDATE_URL 只是给自测用（指向本地 http 服务喂假清单），平时不用管
+const UPDATE_URL = process.env.PET_UPDATE_URL || "https://gitee.com/boblv/bubu-pet/raw/master/pc-mac-update.json";
+const UPDATE_EVERY = 24 * 60 * 60_000;      // 每天看一次
+const UPDATE_FIRST_DELAY = 45_000;          // 启动后 45 秒再看，让首帧和天气先跑
+const UPDATE_H = 430;                       // 更新窗口初始高度，页面量完内容会自己调
+let updateInfo = null;                       // 发现的新版本（null = 没有 / 没查到）
+let updateTimer = null;
+let updateBusy = false;                      // 正在下载，别点两下
+let updateWin = null;
+
+/* 窗口只认这一份状态，页面按 phase 换文案：
+   idle / checking / latest / available / downloading / verifying / installing / done / error */
+let updateState = {
+  phase: "idle",
+  current: appVersion(),
+  latest: "",
+  notes: [],
+  size: "",
+  error: "",
+  checkedAt: 0,
+  pct: 0,
+  received: 0,
+  totalBytes: 0,
+  part: 0,
+  parts: 0,
+};
+
+function pushUpdate(patch = {}) {
+  Object.assign(updateState, patch);
+  if (updateWin && !updateWin.isDestroyed()) updateWin.webContents.send("update:state", updateState);
+}
+
+/** "126.6 MB" → 126.6（清单里只有这种字符串，拿来做进度分母够用） */
+function sizeMB(s) {
+  const m = String(s || "").match(/([\d.]+)\s*MB/i);
+  return m ? Number(m[1]) : 0;
+}
+
+function openUpdateWin({ check = false } = {}) {
+  if (updateWin && !updateWin.isDestroyed()) {
+    updateWin.show();
+    updateWin.focus();
+    if (check) checkUpdate({ manual: true, ui: true });
+    return;
+  }
+  if (win && !win.isDestroyed()) win.setAlwaysOnTop(false);
+
+  updateWin = new BrowserWindow({
+    width: 420,
+    height: UPDATE_H,
+    minWidth: 380,
+    minHeight: 300,
+    title: "我的卜卜 · 更新",
+    backgroundColor: "#fdf9f2",
+    show: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    ...(isMac ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 13, y: 15 } } : {}),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  // PET_UPDATE_TEST 是自测开关：窗口里额外打开 dump（把状态打到控制台）和
+  // auto（发现新版本直接点下载），打包后没人设这个变量
+  const query = { ...(check ? { check: "1" } : {}) };
+  if (process.env.PET_UPDATE_TEST === "1") Object.assign(query, { check: "1", dump: "1", auto: "1" });
+  updateWin.loadFile(path.join(__dirname, "..", "prototype", "update.html"), { query });
+  updateWin.once("ready-to-show", () => {
+    updateWin.show();
+    updateWin.focus();
+  });
+  updateWin.webContents.on("did-finish-load", () => {
+    pushUpdate();          // 页面一好就把当前状态灌进去，别让它停在"检查中"
+  });
+  if (process.env.PET_UPDATE_TEST === "1") {
+    updateWin.webContents.on("console-message", (_e, _lvl, msg) => {
+      if (String(msg).includes("UPDATE_STATE")) console.log("[ui]", msg);
+    });
+  }
+  updateWin.on("closed", () => {
+    updateWin = null;
+    if (win && !win.isDestroyed()) win.setAlwaysOnTop(true, "screen-saver");
+  });
+}
+
+/** 查一次；ui=true 表示人正盯着更新窗口（失败原因要写在窗口里，别弹通知） */
+async function checkUpdate({ manual = false, ui = false } = {}) {
+  if (updateBusy) return updateInfo;
+  if (manual) {
+    tray?.setToolTip("我的卜卜 · 正在检查更新…");
+    pushUpdate({ phase: "checking", error: "" });
+  }
+
+  const m = await update.fetchManifest(UPDATE_URL);
+  tray?.setToolTip("我的卜卜");
+
+  if (!m.ok) {
+    console.warn("[update] 查更新失败：", m.reason);
+    pushUpdate({ phase: "error", error: `连不上更新清单（${m.reason}）` });
+    if (manual && !ui) new Notification({ title: "没查到更新", body: `连不上更新清单（${m.reason}），过会儿再试` }).show();
+    refreshTrayMenus();
+    return null;
+  }
+
+  const found = update.pickNewer(appVersion(), m.data);
+  updateInfo = found;
+
+  if (!found) {
+    pushUpdate({ phase: "latest", latest: "", notes: [], size: "", error: "", checkedAt: Date.now() });
+    if (manual && !ui) new Notification({ title: `已经是最新的 ${appVersion()}`, body: "卜卜没有新版本" }).show();
+    refreshTrayMenus();
+    return null;
+  }
+
+  pushUpdate({
+    phase: "available",
+    latest: found.version,
+    notes: found.notes,
+    size: found.size,
+    error: "",
+    checkedAt: Date.now(),
+  });
+  refreshTrayMenus();
+
+  // 同一个版本只弹一次通知，免得每天开机都吵
+  if (readState().updateSeen !== found.version) {
+    writeState({ updateSeen: found.version });
+    const n = new Notification({
+      title: `我的卜卜有新版本 ${found.version}`,
+      body: found.notes.length ? found.notes[0] : "点这里看看新版本",
+    });
+    n.on("click", () => openUpdateWin());
+    n.show();
+  }
+  return found;
+}
+
+/** 删掉这次下载的安装包（只删这一个文件，返回删没删掉）。
+    包还在挂载状态时 unlink 会失败，那种情况就让它留着，不重试。 */
+function removeInstaller(file) {
+  try {
+    fs.unlinkSync(file);
+    return true;
+  } catch (e) {
+    console.warn("[update] 删安装包失败", e && e.message);
+    return false;
+  }
+}
+
+/** 装完重启到新版本。两种来源分开处理：
+    - 本来就跑在 /Applications/<app> 里：app.relaunch() 原地重开，最干净
+    - 从 dmg 或别处启动的：得先退出再 open 新的那份。直接 open 会撞单实例锁
+      （旧进程还占着 lock，新进程启动就自己退了），所以让一个脱离的子进程
+      sleep 两秒再 open，保证旧进程已经走干净。 */
+function restartInto(target) {
+  quitting = true;
+  const exe = app.getPath("exe");
+  if (exe.startsWith(target)) {
+    app.relaunch();
+    app.quit();
+    return;
+  }
+  try {
+    spawn("/bin/sh", ["-c", `sleep 2; open ${JSON.stringify(target)}`],
+      { detached: true, stdio: "ignore" }).unref();
+  } catch { /* 起不来就只能让用户自己点图标 */ }
+  app.quit();
+}
+
+/** 下载 → 拼段 → 校验 → 装进 /Applications → 重启 */
+async function downloadUpdate() {
+  if (updateBusy || !updateInfo) return;
+  updateBusy = true;
+  const v = updateInfo.version;
+  const dir = path.join(app.getPath("temp"), `bubu-update-${v}`);
+  const parts = [];
+  const totalMB = sizeMB(updateInfo.size);
+  let lastTick = 0;
+
+  try {
+    const total = updateInfo.parts.length;
+    let joinedMB = 0;
+    pushUpdate({ phase: "downloading", pct: 0, received: 0, totalBytes: totalMB, part: 1, parts: total });
+
+    for (let i = 0; i < total; i++) {
+      const file = path.join(dir, `part${i + 1}`);
+      await update.download(updateInfo.parts[i], file, (got, len) => {
+        // 分段大小不一样（95MB + 31MB），进度按「第几段 + 本段完成度」算；
+        // 拿总字节凑会让第二段一开始数字往回跳
+        const inPart = len ? Math.min(1, got / len) : 0;
+        const pct = Math.min(99, Math.round(((i + inPart) / total) * 100));
+        const now = Date.now();
+        if (now - lastTick < 150) return;         // 别把 IPC 喂爆，肉眼也看不出差别
+        lastTick = now;
+        const doneMB = Math.round((joinedMB + got / 1024 / 1024) * 10) / 10;
+        pushUpdate({ pct, received: doneMB, totalBytes: totalMB || doneMB, part: i + 1 });
+        tray?.setToolTip(`我的卜卜 · 正在下载更新 ${pct}%`);
+      });
+      joinedMB += fs.statSync(file).size / 1024 / 1024;
+      parts.push(file);
+    }
+
+    const dmg = path.join(app.getPath("downloads"), `我的卜卜-${v}-Mac-arm64.dmg`);
+    pushUpdate({ phase: "verifying", pct: 99 });
+    const joined = await update.joinParts(parts, dmg);
+    if (updateInfo.sha256) {
+      const got = await update.sha256File(dmg);
+      if (got !== updateInfo.sha256) throw new Error("校验没通过，包可能没下全");
+    }
+    tray?.setToolTip("我的卜卜");
+
+    pushUpdate({ phase: "installing" });
+    // PET_INSTALL_DRY=1 只挂载看一眼包结构，不动 /Applications（自测用）
+    const r = await install.installFromDmg(dmg, { dry: process.env.PET_INSTALL_DRY === "1" });
+    console.log(`[update] 安装结果：${r.method} ${r.ok ? "成功" : r.error}`);
+
+    if (r.ok && r.method === "dry") {
+      pushUpdate({ phase: "done" });          // 自测：拷到这一步就算跑通
+    } else if (r.ok && r.method === "auto") {
+      writeState({ updateSeen: v });
+      // 装完了就把安装包删掉：126MB 躺在「下载」里纯属占地方，攒几版就是几百兆。
+      // 删的是我们自己刚下载的那个文件，用户原有的东西一个都不碰。
+      const cleaned = removeInstaller(dmg);
+      pushUpdate({ phase: "done", cleaned });
+      console.log(`[update] 安装包${cleaned ? "已删除" : "删不掉，留在原处"}：${dmg}`);
+      const target = r.target || "/Applications/我的卜卜.app";
+      setTimeout(() => restartInto(target), 1100);
+    } else {
+      // 装不进去就退回手动：打开 dmg，让用户自己拖，别把人卡死在失败页。
+      // 这条路径必须留着包，拖完用户自己清理。
+      pushUpdate({
+        phase: "error",
+        error: `${r.error || "装不进去"}。安装包已经帮你打开，把「卜卜」拖进「应用程序」也一样`,
+      });
+      await shell.openPath(dmg);
+      shell.showItemInFolder(dmg);
+    }
+    console.log(`[update] 下载完成 ${dmg} ${cache.fmt(joined.bytes)}`);
+  } catch (e) {
+    tray?.setToolTip("我的卜卜");
+    console.warn("[update] 下载失败", e && e.message);
+    pushUpdate({ phase: "error", error: (e && e.message) || "网络出错，过会儿再试" });
+  } finally {
+    for (const f of parts) { try { fs.unlinkSync(f); } catch { /* 清不掉就算了 */ } }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 同上 */ }
+    updateBusy = false;
+    refreshTrayMenus();
+  }
+}
+
+function startUpdateCheck() {
+  clearInterval(updateTimer);
+  setTimeout(() => checkUpdate(), UPDATE_FIRST_DELAY);
+  updateTimer = setInterval(() => checkUpdate(), UPDATE_EVERY);
+}
+
+/* ---------- 托盘 ---------- */
+function trayIcon() {
+  const p = path.join(__dirname, "..", "assets", "tray-32.png");
+  const img = nativeImage.createFromPath(p);
+  return isMac ? img.resize({ width: 18, height: 18 }) : img.resize({ width: 16, height: 16 });
+}
+
+function trayMenu() {
+  const st = readState();
+  const size = st.size || "m";
+  const active = Array.isArray(st.reminders) ? st.reminders : [];
+
+  return Menu.buildFromTemplate([
+    { label: "看看天气 🌤", click: () => showWeather(true) },
+    { label: "说句话（念句歌词）", click: () => win?.webContents.send("pet:command", "say") },
+    { label: "应援一下 ✦", click: () => win?.webContents.send("pet:command", "cheer") },
+    { label: "让它动一动", click: () => win?.webContents.send("pet:command", "fidget") },
+    { label: "惹它生气 👿", click: () => win?.webContents.send("pet:command", "angry") },
+    { type: "separator" },
+    {
+      label: "大小",
+      submenu: [
+        { label: "小", type: "radio", checked: size === "s", click: () => applySize("s") },
+        { label: "中", type: "radio", checked: size === "m", click: () => applySize("m") },
+        { label: "大", type: "radio", checked: size === "l", click: () => applySize("l") },
+      ],
+    },
+    {
+      label: "定时提醒",
+      submenu: [
+        ...Object.entries(REMINDERS).map(([key, label]) => ({
+          label,
+          type: "checkbox",
+          checked: active.includes(key),
+          click: (item) => {
+            const now = new Set(Array.isArray(readState().reminders) ? readState().reminders : []);
+            item.checked ? now.add(key) : now.delete(key);
+            writeState({ reminders: [...now] });
+            win?.webContents.send("pet:command", `remind:${[...now].join(",")}`);
+            broadcastState();
+            scheduleReminders();
+            refreshTrayMenus();
+          },
+        })),
+        { type: "separator" },
+        {
+          label: "提醒声音",
+          type: "checkbox",
+          checked: readState().soundOn !== false,
+          click: (item) => {
+            writeState({ soundOn: item.checked });
+            broadcastState();
+            refreshTrayMenus();
+          },
+        },
+        { label: "现在就试一下", click: () => win?.webContents.send("pet:command", "remind:test") },
+        { label: "试一下 18:00 播报", click: () => previewTomorrow() },
+      ],
+    },
+    // 天气设置跟「大小」「定时提醒」是一类东西——都是调卜卜自己的样子和作息，
+    // 所以并进同一组，中间不再拿分隔线切开
+    { label: "天气设置…", click: () => openSettings({ only: "weather" }) },
+    { type: "separator" },
+    { label: "显示 / 隐藏（⌘/Ctrl+Alt+B）", click: () => toggleVisible() },
+    {
+      label: "开机自启",
+      type: "checkbox",
+      checked: app.getLoginItemSettings().openAtLogin,
+      click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked }),
+    },
+    // 常驻进程的自我保养：给他一个手动出口，标签上直接显示现在占了多少，
+    // 不然用户不知道「清理缓存」到底清的是什么、值不值得点。
+    // 紧跟在开机自启下面：都是"让他长期待着别出事"的事
+    {
+      label: cacheLabel(),
+      click: async () => {
+        const freed = await clearCaches("tray");
+        notifyCleaned(freed);
+      },
+    },
+    // 检查更新压到最下边：偶尔才点一次，别占着上面顺手的位置
+    updateInfo
+      ? { label: `有新版本 ${updateInfo.version} · 看看`, click: () => openUpdateWin() }
+      : { label: "检查更新…", click: () => openUpdateWin({ check: true }) },
+    { type: "separator" },
+    { label: "退出", click: () => { quitting = true; app.quit(); } },
+  ]);
+}
+
+/* ---------- 状态栏面板（macOS 上自绘）----------
+   原生 NSMenu 的规矩是「点一项就收起」，想连着点几下——应援一下、看它动、
+   再换个大小——就得反复把菜单点出来。所以 mac 上改成自己画一个小浮窗：
+   点菜单项只执行动作，面板留着；点到外面（窗口失焦）、按 ESC 或再点一次托盘图标才关。
+
+   窗口透明无边框，四周留 8px 给阴影。高度由页面量完报上来再显示，窗口跟着内容长；
+   不然透明区域也会吃掉点击（点在那儿既没反应也不关菜单，像卡住了）。
+   Windows / Linux 上仍用原生菜单（那边托盘没有这么强的「连着点」需求，也省得适配）。 */
+const TRAY_W = 252;
+let trayMenuWin = null;
+let trayClosedAt = 0;      // 上次关闭的时刻：点托盘图标时用它区分「关」和「开」
+
+function trayState() {
+  const st = readState();
+  const active = (Array.isArray(st.reminders) ? st.reminders : []).filter((k) => EVERY[k]);
+  return {
+    size: st.size || "m",
+    reminders: active,
+    // 间隔与「下一次几点响」都从 beats 这套规则现算，不在页面里写死第二份
+    every: Object.fromEntries(Object.entries(EVERY).map(([k, ms]) => [k, Math.round(ms / 60_000)])),
+    nextAt: active.length ? Math.min(...active.map((k) => beats.nextBeat(k, Date.now()))) : null,
+    soundOn: st.soundOn !== false,
+    autostart: app.getLoginItemSettings().openAtLogin,
+    visible: !!(win && !win.isDestroyed() && win.isVisible()),
+    cache: cacheLabel(),
+    update: updateInfo ? `有新版本 ${updateInfo.version}` : "检查更新…",
+  };
+}
+
+function pushTrayState() {
+  if (trayMenuWin && !trayMenuWin.isDestroyed()) {
+    trayMenuWin.webContents.send("tray:state", trayState());
+  }
+}
+
+/** 贴在托盘图标正下方；屏幕边缘会翻到上面/左右夹住，不让它跑出可视区 */
+function placeTrayMenu() {
+  if (!tray || !trayMenuWin || trayMenuWin.isDestroyed()) return;
+  const tb = tray.getBounds();
+  const wa = screen.getDisplayNearestPoint({ x: tb.x, y: tb.y }).workArea;
+  const [w, h] = trayMenuWin.getSize();
+  let x = Math.round(tb.x + tb.width / 2 - w / 2);
+  x = Math.max(wa.x + 4, Math.min(x, wa.x + wa.width - w - 4));
+  let y = Math.round(tb.y + tb.height + 2);
+  if (y + h > wa.y + wa.height - 4) y = Math.max(wa.y + 4, wa.y + wa.height - 4 - h);
+  trayMenuWin.setBounds({ x, y, width: w, height: h });
+}
+
+function openTrayMenu() {
+  // 点托盘图标关掉面板后，mouseup 还会补一个 click 事件；260ms 内的这一下算「关」
+  if (Date.now() - trayClosedAt < 260) return;
+  if (trayMenuWin && !trayMenuWin.isDestroyed()) {
+    placeTrayMenu();
+    trayMenuWin.show();
+    trayMenuWin.focus();
+    return;
+  }
+  trayMenuWin = new BrowserWindow({
+    width: TRAY_W,
+    height: 460,                     // 估值：页面报真实高度后立刻改
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    acceptFirstMouse: true,          // 第一次点就响应，不用先点活窗口
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  trayMenuWin.setAlwaysOnTop(true, "screen-saver");
+  if (isMac) trayMenuWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  trayMenuWin.loadFile(path.join(__dirname, "..", "prototype", "tray-menu.html"));
+  trayMenuWin.on("blur", () => closeTrayMenu());
+  trayMenuWin.on("closed", () => { trayMenuWin = null; });
+  // 兜底：页面脚本万一没报高度，300ms 后也照常弹出来（高度是估值，能看能用）
+  setTimeout(() => {
+    if (trayMenuWin && !trayMenuWin.isDestroyed() && !trayMenuWin.isVisible()) {
+      placeTrayMenu();
+      trayMenuWin.show();
+      trayMenuWin.focus();
+    }
+  }, 300);
+}
+
+function closeTrayMenu() {
+  if (!trayMenuWin || trayMenuWin.isDestroyed()) return;
+  trayClosedAt = Date.now();
+  trayMenuWin.close();
+  trayMenuWin = null;
+}
+
+/** 状态变了刷一次：mac 上面板开着就推状态，Windows/Linux 上重建原生菜单 */
+function refreshTrayMenus() {
+  if (!isMac) tray?.setContextMenu(trayMenu());
+  pushTrayState();
+}
+
+ipcMain.handle("tray:get-state", () => trayState());
+
+ipcMain.on("tray:height", (_e, h) => {
+  if (!trayMenuWin || trayMenuWin.isDestroyed()) return;
+  const H = Math.min(820, Math.max(120, Math.round(Number(h) || 0)));
+  const [w, cur] = trayMenuWin.getSize();
+  if (cur !== H) {
+    trayMenuWin.setSize(w, H);
+    placeTrayMenu();
+  }
+  if (!trayMenuWin.isVisible()) {
+    trayMenuWin.show();
+    trayMenuWin.focus();
+  }
+});
+
+ipcMain.on("tray:close", () => closeTrayMenu());
+
+ipcMain.on("tray:act", (_e, msg) => {
+  const { action, arg } = msg || {};
+  const cmd = (c) => win?.webContents.send("pet:command", c);
+
+  switch (action) {
+    case "weather": showWeather(true); break;
+    case "say": cmd("say"); break;
+    case "cheer": cmd("cheer"); break;
+    case "fidget": cmd("fidget"); break;
+    case "angry": cmd("angry"); break;
+    case "size": applySize(arg); break;
+    case "remind": {
+      const now = new Set(Array.isArray(readState().reminders) ? readState().reminders : []);
+      if (arg && arg.on) now.add(arg.key); else if (arg) now.delete(arg.key);
+      writeState({ reminders: [...now] });
+      cmd(`remind:${[...now].join(",")}`);
+      broadcastState();
+      scheduleReminders();
+      break;
+    }
+    case "sound":
+      writeState({ soundOn: !!arg });
+      broadcastState();
+      break;
+    case "remind.test": cmd("remind:test"); break;
+    case "remind.preview": previewTomorrow(); break;
+    case "toggle": toggleVisible(); break;
+    case "autostart":
+      app.setLoginItemSettings({ openAtLogin: !!arg });
+      break;
+    case "cache":
+      (async () => {
+        const freed = await clearCaches("tray");
+        notifyCleaned(freed);
+        pushTrayState();
+      })();
+      break;
+    // 下面几个会开新窗口 / 退出：窗口一出来面板自己就失焦了，不用手动关
+    case "settings.weather": openSettings({ only: "weather" }); return;
+    case "update": openUpdateWin({ check: true }); return;
+    case "quit": quitting = true; app.quit(); return;
+    default: break;
+  }
+  pushTrayState();
+});
+
+function buildTray() {
+  tray = new Tray(trayIcon());
+  tray.setToolTip("我的卜卜");
+  if (isMac) {
+    // 不挂原生菜单，左右键都开自绘面板
+    tray.on("click", () => openTrayMenu());
+    tray.on("right-click", () => openTrayMenu());
+  } else {
+    tray.setContextMenu(trayMenu());
+    tray.on("click", () => toggleVisible());
+  }
+}
+
+function toggleVisible() {
+  if (!win) return createWindow();
+  if (win.isVisible()) win.hide();
+  else { win.showInactive(); win.setAlwaysOnTop(true, "screen-saver"); }
+}
+
+/* ---------- IPC ---------- */
+ipcMain.on("pet:ignore", (_e, shouldIgnore) => {
+  if (!win) return;
+  if (shouldIgnore === ignoring) return;
+  ignoring = shouldIgnore;
+  win.setIgnoreMouseEvents(!!shouldIgnore, { forward: true });
+});
+
+ipcMain.on("pet:drag-start", () => {
+  if (!win) return;
+  stopPhysLoop();                 // 抓住就停下所有飞行
+  const c = screen.getCursorScreenPoint();
+  const [wx, wy] = win.getPosition();
+  dragOffset = { x: c.x - wx, y: c.y - wy };
+  lastDragPoint = { x: c.x, y: c.y, t: Date.now() };
+  win.setIgnoreMouseEvents(false);
+  ignoring = false;
+});
+
+ipcMain.on("pet:drag-move", () => {
+  if (!win || !dragOffset) return;
+  const c = screen.getCursorScreenPoint();
+  const b = bounds();
+  let nx = Math.round(c.x - dragOffset.x);
+  let ny = Math.round(c.y - dragOffset.y);
+  nx = Math.max(b.x, Math.min(nx, b.maxX));
+  ny = Math.max(b.y, Math.min(ny, b.maxY - PHYS.FLOOR_MARGIN));
+
+  // 采样速度（最近一次移动的瞬时速度）
+  const now = Date.now();
+  const dt = now - lastDragPoint.t;
+  if (dt > 0 && dt < 120) {
+    const ivx = (c.x - lastDragPoint.x) * 1000 / dt;
+    const ivy = (c.y - lastDragPoint.y) * 1000 / dt;
+    if (dragVel == null) dragVel = { vx: ivx, vy: ivy };
+    else {
+      dragVel.vx = dragVel.vx * 0.55 + ivx * 0.45;
+      dragVel.vy = dragVel.vy * 0.55 + ivy * 0.45;
+    }
+  }
+  lastDragPoint = { x: c.x, y: c.y, t: now };
+
+  // 快贴边时吸过去
+  const snap = PHYS.SNAP;
+  if (nx <= b.x + snap) nx = b.x;
+  if (nx >= b.maxX - snap) nx = b.maxX;
+  if (ny <= b.y + snap) ny = b.y;
+  if (ny >= b.maxY - PHYS.FLOOR_MARGIN - snap) ny = b.maxY - PHYS.FLOOR_MARGIN;
+
+  win.setPosition(nx, ny, false);
+});
+
+ipcMain.on("pet:drag-end", () => {
+  const v = dragVel || { vx: 0, vy: 0 };
+  dragVel = null;
+  dragOffset = null;
+  lastDragPoint = null;
+  if (!win) return;
+
+  const b = bounds();
+  const [wx] = win.getPosition();
+  // 松手时贴边就吸住，否则交给重力
+  if (wx <= b.x + PHYS.SNAP) {
+    stickTo(-1);
+  } else if (wx >= b.maxX - PHYS.SNAP) {
+    stickTo(1);
+  } else {
+    launchPhysics(v.vx, v.vy);
+  }
+});
+
+/* 吸到左右边：短距离滑过去，眼神也跟上 */
+function stickTo(side) {
+  if (!win) return;
+  const b = bounds();
+  const [fx, fy] = win.getPosition();
+  const tx = side < 0 ? b.x : b.maxX;
+  kick({ syv: 0, sxv: 0, sx: 1, sy: 1 }, 0.75);
+  win.webContents.send("pet:command", `stick:${side}`);
+
+  const start = Date.now();
+  const dur = 170;
+  const t = setInterval(() => {
+    if (!win || win.isDestroyed()) { clearInterval(t); return; }
+    const f = Math.min(1, (Date.now() - start) / dur);
+    const ease = 1 - Math.pow(1 - f, 1.7);
+    win.setPosition(Math.round(fx + (tx - fx) * ease), fy, false);
+    if (f >= 1) { clearInterval(t); savePos(); }
+  }, 1000 / 60);
+}
+
+ipcMain.on("pet:size-changed", (_e, petW) => {
+  // 渲染层自己换了尺寸（托盘以外的情况），窗口跟着走
+  if (!win) return;
+  const key = Object.keys(SIZES).find((k) => SIZES[k] === petW);
+  if (key) applySize(key);
+});
+
+/* ---------- 设置页 IPC ---------- */
+ipcMain.on("settings:open", () => openSettings());
+ipcMain.on("settings:close", () => { if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close(); });
+
+ipcMain.handle("settings:get-state", () => statePayload());
+
+ipcMain.on("settings:set-size", (_e, key) => { if (SIZES[key]) applySize(key); });
+
+ipcMain.on("settings:set-autostart", (_e, on) => {
+  app.setLoginItemSettings({ openAtLogin: !!on });
+  broadcastState();
+  refreshTrayMenus();
+});
+
+ipcMain.on("settings:set-reminders", (_e, keys) => {
+  const clean = (Array.isArray(keys) ? keys : []).filter((k) => EVERY[k]);
+  writeState({ reminders: clean });
+  win?.webContents.send("pet:command", `remind:${clean.join(",")}`);
+  scheduleReminders();
+  broadcastState();
+  refreshTrayMenus();
+});
+
+ipcMain.on("settings:set-sound", (_e, on) => {
+  writeState({ soundOn: !!on });
+  broadcastState();          // 渲染层从 state 里读 soundOn，不用单独发指令
+  refreshTrayMenus();
+});
+
+ipcMain.on("settings:set-weather", (_e, on) => {
+  writeState({ weatherOn: !!on });
+  broadcastState();
+  // 刚打开就立刻拉一次，别让人对着空卡片等
+  if (!!on) showWeather(false);
+});
+
+ipcMain.on("settings:refresh-weather", (_e, force) => {
+  weatherForSettings(!!force);
+});
+
+ipcMain.on("settings:command", (_e, cmd) => {
+  if (typeof cmd === "string") win?.webContents.send("pet:command", cmd);
+});
+
+/* ---------- 更新窗口 IPC ---------- */
+ipcMain.handle("update:get-state", () => updateState);
+ipcMain.on("update:check", () => checkUpdate({ manual: true, ui: true }));
+ipcMain.on("update:start", () => downloadUpdate());
+ipcMain.on("update:close", () => { if (updateWin && !updateWin.isDestroyed()) updateWin.close(); });
+// 页面量完内容报个高度过来：窗口高度跟着内容走，不多留空白也不出滚动条
+ipcMain.on("update:height", (_e, h) => {
+  if (!updateWin || updateWin.isDestroyed()) return;
+  const H = Math.min(600, Math.max(300, Math.round(Number(h) || UPDATE_H)));
+  const [w, cur] = updateWin.getContentSize();
+  if (cur !== H) updateWin.setContentSize(w, H);
+});
+
+/* ---------- 生命周期 ---------- */
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (!win) createWindow();
+    win.showInactive();
+  });
+
+/* 运行时把自己压成「后台/配件应用」：Dock 不出图标。
+   注意这跟「启动台能不能看到」是两件事 —— 启动台只看 Info.plist 里有没有 LSUIElement，
+   这里改的是运行时策略，随便怎么切都不会把启动台里的条目弄没。 */
+function goAccessory() {
+  if (!isMac) return;
+  try { app.dock?.hide(); } catch { /* 尽力 */ }
+  try { app.setActivationPolicy?.("accessory"); } catch { /* 老版本 Electron 没这个 API */ }
+  if (process.env.PET_TRACE_DOCK) {
+    console.log("[dock] hide called, obj =", !!app.dock,
+      "visible =", app.dock?.isVisible?.() ?? "n/a",
+      "policy =", app.getActivationPolicy?.() ?? "n/a", Date.now());
+  }
+}
+
+let dockGuard = null;
+/** 从启动台 / open -a 启动时，LaunchServices 会在 App 起来之后又把它设回前台应用，
+    Dock 里就冒出卜卜图标。单次 hide 和补两刀都会被覆盖，所以按 1 秒一次自检
+    isVisible，压到真的隐藏为止（最多 12 秒），成功就立刻停，不留常驻定时器。 */
+function keepAccessory() {
+  if (!isMac) return;
+  goAccessory();
+  clearInterval(dockGuard);
+  let tries = 0;
+  dockGuard = setInterval(() => {
+    tries++;
+    const visible = app.dock?.isVisible?.();
+    if (visible === false || tries >= 12) {
+      clearInterval(dockGuard);
+      dockGuard = null;
+      if (process.env.PET_TRACE_DOCK) console.log("[dock] settled, tries =", tries, "visible =", visible);
+      return;
+    }
+    goAccessory();
+  }, 1000);
+}
+
+app.whenReady().then(() => {
+  keepAccessory();
+  app.on("did-become-active", goAccessory);   // 每次被激活再压一次，防后来被改回去
+  refreshCacheSize();          // 实测一遍走盘 1ms 都不到，先量好再建托盘，菜单里数字才是真的
+    createWindow();
+    buildTray();
+    // 自测钩子：把发给桌宠窗口的指令打印出来，用来验证「点开关不会顺手弹提醒」
+    if (process.env.PET_CMDS && win) {
+      const origSend = win.webContents.send.bind(win.webContents);
+      win.webContents.send = (channel, ...args) => {
+        if (channel === "pet:command") console.log("PET_CMD", args[0]);
+        return origSend(channel, ...args);
+      };
+    }
+    scheduleReminders();
+    scheduleTomorrowReport();
+    startCacheGuard();
+    startUpdateCheck();
+    // 自测入口：PET_UPDATE_OPEN=1 启动就把更新窗口叫出来（顺便触发一次检查）
+    if (process.env.PET_UPDATE_OPEN) setTimeout(() => openUpdateWin({ check: true }), 2500);
+    // 自测入口：PET_TRAY_OPEN=1 直接弹状态栏面板；PET_TRAY_SHOT 给张截图
+    // PET_TRAY_JS 可以注入一句脚本（比如点开「定时提醒」分组）看展开态
+    if (process.env.PET_TRAY_OPEN) {
+      setTimeout(async () => {
+        openTrayMenu();
+        console.log("TRAY_OPENED");
+        await new Promise((r) => setTimeout(r, 900));
+        if (process.env.PET_TRAY_JS && trayMenuWin) {
+          try {
+            const r = await trayMenuWin.webContents.executeJavaScript(process.env.PET_TRAY_JS);
+            console.log("TRAY_JS_RESULT", JSON.stringify(r));
+          } catch (e) { console.error("TRAY_JS_ERROR", e.message); }
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        console.log("TRAY_STATE", JSON.stringify(trayState()));
+        console.log("TRAY_BOUNDS", JSON.stringify(trayMenuWin ? trayMenuWin.getBounds() : null));
+        if (process.env.PET_TRAY_SHOT && trayMenuWin) {
+          const img = await trayMenuWin.webContents.capturePage();
+          fs.writeFileSync(process.env.PET_TRAY_SHOT, img.toPNG());
+        }
+        if (process.env.PET_TRAY_BLUR) {
+          trayMenuWin && trayMenuWin.blur();      // 模拟点到菜单外面
+          await new Promise((r) => setTimeout(r, 400));
+          console.log("TRAY_AFTER_BLUR", trayMenuWin ? "still-open" : "closed");
+        }
+        if (process.env.PET_HOLD_MS) {
+          await new Promise((r) => setTimeout(r, Number(process.env.PET_HOLD_MS) || 0));
+        }
+        quitting = true;
+        app.quit();
+      }, 2500);
+    }
+    globalShortcut.register("CommandOrControl+Alt+B", toggleVisible);
+    app.on("activate", () => { if (!win) createWindow(); });
+  });
+
+  app.on("window-all-closed", () => {
+    if (!isMac || quitting) app.quit();
+  });
+
+  app.on("before-quit", () => {
+    quitting = true;
+    clearInterval(remindTimer);
+    clearInterval(cleanTimer);
+    clearInterval(memTimer);
+    clearInterval(updateTimer);
+    clearTimeout(tomorrowTimer);
+  });
+  app.on("will-quit", () => globalShortcut.unregisterAll());
+}

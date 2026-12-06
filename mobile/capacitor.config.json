@@ -1,0 +1,13 @@
+{
+  "appId": "com.bubu.pet",
+  "appName": "我的卜卜",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#f2ede6",
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": true
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}
