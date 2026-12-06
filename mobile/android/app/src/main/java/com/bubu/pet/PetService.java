@@ -870,6 +870,12 @@ public class PetService extends Service {
         setTipVisible(false);
     }
 
+    /** 走路方向变了：网页换成小跑动作（1 右 / -1 左 / 0 停下），只在变向时叫一次 */
+    void onWalkDir(final int dir) {
+        if (web == null) return;
+        web.evaluateJavascript("window.cmdWalk && window.cmdWalk(" + dir + ")", null);
+    }
+
     /** 装更新包 / 弹更新说明的时候把卜卜（连同头顶气泡）先藏起来，别挡住按钮和文字 */
     public void setOverlayVisible(final boolean on) {
         ui.post(() -> {
@@ -953,6 +959,7 @@ public class PetService extends Service {
         /* --- 陀螺仪 --- */
         private float tilt;              // -1..1：正 = 手机往右歪 → 卜卜往右
         private boolean walking;         // 正被陀螺仪推着走（这段循环得一直转）
+        private int walkDir;             // 网页此刻的跑动方向：1 右 / -1 左 / 0 没跑
 
         /** 正在被拖 / 正在飞 / 正被陀螺仪推着走：这段时间不挂气泡 */
         boolean isMoving() {
@@ -1008,6 +1015,7 @@ public class PetService extends Service {
         private void grab() {
             flying = false;
             walking = false;
+            setWalkDir(0);
             loopOn = false;
             removeCallbacks(step);
             vx = 0;
@@ -1030,6 +1038,14 @@ public class PetService extends Service {
             walking = false;
             loopOn = false;
             removeCallbacks(step);
+            setWalkDir(0);
+        }
+
+        /** 告诉网页换跑动方向：只在真的变向时才发一次，别每帧都 evaluateJavascript */
+        private void setWalkDir(int d) {
+            if (d == walkDir) return;
+            walkDir = d;
+            if (svc != null) svc.onWalkDir(d);
         }
 
         /**
@@ -1043,6 +1059,7 @@ public class PetService extends Service {
 
             if (stuckSide != 0 || dragging || flying || state != 1) {
                 walking = false;
+                setWalkDir(0);
                 return;
             }
 
@@ -1092,9 +1109,13 @@ public class PetService extends Service {
             lp.x = Math.round(px);
             wm.updateViewLayout(this, lp);
 
+            // 速度方向决定跑哪边：太慢就别算「在跑」，免得原地颠
+            setWalkDir(vx > 70f ? 1 : (vx < -70f ? -1 : 0));
+
             // 既不歪了、速度也归零：收工，别让 60fps 空转
             if (tilt == 0f && vx == 0f) {
                 walking = false;
+                setWalkDir(0);
                 save();
                 if (svc != null) svc.onRest();
             }
@@ -1183,6 +1204,7 @@ public class PetService extends Service {
         private void stick(final int side) {
             stuckSide = side;
             walking = false;          // 吸住了就不再看陀螺仪
+            setWalkDir(0);
             vx = 0;
             vy = 0;
             final int fx = lp.x, fy = lp.y;
@@ -1217,6 +1239,7 @@ public class PetService extends Service {
             bounces = 0;
             stuckSide = 0;
             walking = false;
+            setWalkDir(0);
             vx = Math.max(-MAX_V, Math.min(vx, MAX_V));
             vy = Math.max(-MAX_V, Math.min(vy, MAX_V));
             if (Math.abs(vx) < 40) vx = 0;

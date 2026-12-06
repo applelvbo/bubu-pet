@@ -181,6 +181,49 @@
   }
   #pet.cheer .scale-layer { transform: scale(.84); }
 
+  /* ---------- 陀螺仪推着走：呼哧呼哧的小跑 ----------
+     单独一层 .walk-layer，才不会跟呼吸（.rig）和一次性动作（#pet）抢 animation：
+     跑起来是「一颠一颠 + 身子朝走的方向前倾」，停下就立刻回到正常呼吸。 */
+  .walk-layer {
+    position: relative; width: 100%;
+    transform-origin: 50% 97%;
+    will-change: transform;
+  }
+  #pet.walk-r .walk-layer { animation: walkR .46s cubic-bezier(.4, .06, .5, .94) infinite; }
+  #pet.walk-l .walk-layer { animation: walkL .46s cubic-bezier(.4, .06, .5, .94) infinite; }
+
+  /* 一个循环 = 两小步：每步先蹬起来（压扁拉长）再落回去，中途带一点前倾 */
+  @keyframes walkR {
+    0%   { transform: translateY(0)      rotate(1.6deg) scale(1, 1); }
+    25%  { transform: translateY(-7.4%)  rotate(4.6deg) scale(.962, 1.048); }
+    50%  { transform: translateY(-.5%)   rotate(2.3deg) scale(1.032, .97); }
+    75%  { transform: translateY(-6.8%)  rotate(5.1deg) scale(.968, 1.042); }
+    100% { transform: translateY(0)      rotate(1.6deg) scale(1, 1); }
+  }
+  @keyframes walkL {
+    0%   { transform: translateY(0)      rotate(-1.6deg) scale(1, 1); }
+    25%  { transform: translateY(-7.4%)  rotate(-4.6deg) scale(.962, 1.048); }
+    50%  { transform: translateY(-.5%)   rotate(-2.3deg) scale(1.032, .97); }
+    75%  { transform: translateY(-6.8%)  rotate(-5.1deg) scale(.968, 1.042); }
+    100% { transform: translateY(0)      rotate(-1.6deg) scale(1, 1); }
+  }
+
+  /* 脚下的「小呼哧」：每迈一步从身后冒一小团白烟，往运动的反方向飘 */
+  .puff {
+    position: absolute; left: 50%; bottom: 3%;
+    width: calc(var(--pet-w, 120px) * .17);
+    height: calc(var(--pet-w, 120px) * .14);
+    margin-left: calc(var(--pet-w, 120px) * -.085);
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 255, 255, .95), rgba(255, 255, 255, 0) 72%);
+    pointer-events: none;
+    animation: puffOut .5s ease-out forwards;
+  }
+  @keyframes puffOut {
+    0%   { transform: translate(0, 0) scale(.35); opacity: .85; }
+    100% { transform: translate(var(--px, 0px), calc(var(--pet-w, 120px) * -.05)) scale(1.45); opacity: 0; }
+  }
+
   .show { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .22s ease; }
   #pet.cheer .show { opacity: 1; }
 
@@ -406,6 +449,7 @@
       <!-- 身体下层：落地烟尘放这儿，才不会被身体整块盖住 -->
       <div class="fx" id="fxb"></div>
       <div class="scale-layer">
+      <div class="walk-layer">
       <div class="rig">
         <img class="skin-angry" src="assets/bubu-angry-outline.png" alt="" />
         <img class="skin-angry" src="assets/bubu-angry-leaves.png" alt="" />
@@ -415,6 +459,7 @@
         <img class="pupil" src="assets/idle/pupilL.png" alt="" />
         <img class="pupil" src="assets/idle/pupilR.png" alt="" />
         <div class="aura"></div>
+      </div>
       </div>
       </div>
       <div class="fx" id="fx">
@@ -705,6 +750,32 @@
     window.cmdStick = (side) => {
       pet.classList.toggle("hug-l", side < 0);
       pet.classList.toggle("hug-r", side > 0);
+    };
+
+    /* ---------- 陀螺仪推着走：小跑 + 脚边小呼哧 ----------
+       dir = 1 往右 / -1 往左 / 0 停下。方向交给原生判断，这里只管表演。 */
+    let puffTimer = 0;
+
+    function puff(dir) {
+      const el = document.createElement("i");
+      el.className = "puff";
+      // 烟往身后飘：往右走就往左飘，往左走就往右飘
+      const back = dir > 0 ? -1 : 1;
+      el.style.setProperty("--px", (back * (5 + Math.random() * 9)).toFixed(1) + "px");
+      fxb.appendChild(el);
+      setTimeout(() => el.remove(), 520);
+    }
+
+    window.cmdWalk = (dir) => {
+      const d = Number(dir) || 0;
+      pet.classList.toggle("walk-r", d > 0);
+      pet.classList.toggle("walk-l", d < 0);
+      clearInterval(puffTimer);
+      puffTimer = 0;
+      if (d !== 0) {
+        puff(d);
+        puffTimer = setInterval(() => puff(d), 230);    // 和步频对齐：一个循环两小步
+      }
     };
 
     window.setPetWidth = (w) => document.documentElement.style.setProperty("--pet-w", w + "px");
