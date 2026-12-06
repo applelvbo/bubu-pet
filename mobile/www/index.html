@@ -122,6 +122,7 @@
   }
   .pick-ico img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .pick-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick-name.warn { color: #c2703f; }
   .pick-chev { color: #d6b9a8; font-weight: 400; font-size: 15px; }
 
   /* 选择抽屉：列表单独滚，头尾固定 */
@@ -1026,8 +1027,11 @@
       qIco.textContent = t.emoji;
       qIco.style.background = t.color;
     }
-    qName.textContent = quick.name || "我的卜卜";
-    qLockSub.textContent = quick.lockReady ? "已授权，长按直接黑屏" : "第一次选会弹一下系统授权";
+    // 选了锁屏但系统还没授权：名字后面挂一句，不然长按不锁屏会让人一头雾水
+    const lockish = quick.kind === "lock" && !quick.lockReady;
+    qName.textContent = lockish ? "锁屏·待授权" : (quick.name || "我的卜卜");
+    qName.classList.toggle("warn", lockish);
+    qLockSub.textContent = quick.lockReady ? "已授权，长按直接黑屏" : "选它一下，弹框里点「激活」就行";
   }
 
   /** 列表里高亮当前那一项 */
@@ -1192,6 +1196,20 @@
     if (!qMask.hidden) { closeQuick(); return true; }
     if (!maskEl.hidden) { maskEl.hidden = true; return true; }
     return false;
+  };
+
+  /** 回到 App 前台：可能刚去系统里给「锁屏」授了权，重读一次授权状态把行刷新 */
+  window.__petResume = () => {
+    if (!bridge || !bridge.quickPick) return;
+    try {
+      const q = JSON.parse(bridge.quickPick());
+      quick.kind = q.kind || "app";
+      quick.pkg = q.pkg || "";
+      quick.name = q.name || "我的卜卜";
+      quick.lockReady = !!q.lockReady;
+      paintQuick();
+      markQuick();
+    } catch (e) {}
   };
 
   /** Java 后台算完清单回调这里 */

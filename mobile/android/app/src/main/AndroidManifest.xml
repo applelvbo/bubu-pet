@@ -40,6 +40,15 @@
 
         </activity>
 
+        <!-- 长按「锁屏」要授权时的一次性透明空壳，见 LockAskActivity -->
+        <activity
+            android:name=".LockAskActivity"
+            android:exported="false"
+            android:theme="@style/LockAskTheme"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

@@ -65,11 +65,7 @@ public class MainActivity extends BridgeActivity {
                 && getIntent().getBooleanExtra(EXTRA_OPEN_UPDATE, false);
 
         // 长按选了「锁屏」但还没授权：从悬浮窗点进来时顺手把系统授权框弹出来
-        if (getIntent() != null && getIntent().getBooleanExtra("askLockQuick", false)) {
-            ui.postDelayed(() -> {
-                if (!QuickLaunch.lockReady(MainActivity.this)) QuickLaunch.askLockAdmin(MainActivity.this);
-            }, 700);
-        }
+        maybeAskLockQuick();
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView w = this.bridge.getWebView();
@@ -260,6 +256,9 @@ public class MainActivity extends BridgeActivity {
         // 回到 App：弹窗还开着就让卜卜继续躲着，关掉了才放回来
         // （从安装器回来也是这条路，兜住「装完/取消安装」两种结果）
         if (PetService.INSTANCE != null) PetService.INSTANCE.setOverlayVisible(!sheetOpen);
+        // 刚才可能去系统里授权了设备管理：回前台让页面重新读一次「锁屏授权好了没」
+        WebView w = (bridge != null) ? bridge.getWebView() : null;
+        if (w != null) w.evaluateJavascript("window.__petResume && window.__petResume()", null);
     }
 
     @Override
@@ -279,6 +278,18 @@ public class MainActivity extends BridgeActivity {
             openUpdateOnLoad = true;
             openUpdateInPage();
         }
+        // 长按「锁屏」没授权被带进来：页面已经在后台时不会走 onCreate，这里补一次
+        maybeAskLockQuick();
+    }
+
+    /** 带了 askLockQuick 就弹系统授权框；页面刚起来时小程序可能还没画完，稍等一下 */
+    private void maybeAskLockQuick() {
+        Intent it = getIntent();
+        if (it == null || !it.getBooleanExtra("askLockQuick", false)) return;
+        it.removeExtra("askLockQuick");     // 只处理一次，别每次回前台都弹
+        ui.postDelayed(() -> {
+            if (!QuickLaunch.lockReady(MainActivity.this)) QuickLaunch.askLockAdmin(MainActivity.this);
+        }, 700);
     }
 
     /** 页面可能还没加载完，隔一下重试一次；`__openUpdate` 自己会再刷一次更新信息 */

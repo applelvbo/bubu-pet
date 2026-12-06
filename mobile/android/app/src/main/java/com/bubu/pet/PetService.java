@@ -1502,19 +1502,39 @@ public class PetService extends Service {
             });
         }
 
-        /** 长按卜卜 0.8 秒：打开快捷功能里选中的那个。
-         *  没选（kind=none）、目标被卸载、派发失败 → 退回老行为，打开卜卜设置页。
-         *  选的是「锁屏」但还没授权 → 进设置页并把系统授权框弹出来。 */
+        /** 长按卜卜 0.8 秒：执行快捷功能里选中的那个。
+         *  选的是「锁屏」但没授权 → 就地弹系统授权框（不把人带到设置页）。
+         *  其它情况派发不了（选的应用被卸载等）→ 退回老行为，打开卜卜设置页挑一个。 */
         @JavascriptInterface
         public void runQuick() {
             ui.post(() -> {
-                if (QuickLaunch.run(PetService.this)) return;
+                boolean ok = QuickLaunch.run(PetService.this);
+                if (ok) return;
+
+                /* 选的是锁屏却没锁成：九成是设备管理没授权。
+                   以前这时候会去开设置页、靠 onCreate 里的延时弹框补救 ——
+                   可设置页本来就在后台时不会重建，框根本弹不出来，
+                   长按看起来就变成「选的是锁屏，结果打开了卜卜」。
+                   现在直接从悬浮窗弹系统授权框，一句话说明白。 */
+                if (QuickLaunch.KIND_LOCK.equals(QuickLaunch.kind(PetService.this))) {
+                    if (QuickLaunch.lockReady(PetService.this)) {
+                        // 授权过的还锁不上：刚更新完那几秒系统那边偶发抽风，立刻再试一次
+                        if (QuickLaunch.run(PetService.this)) return;
+                        showBubbleNow("锁屏没成功，再长按一下试试");
+                    } else if (QuickLaunch.askLockAdminFromOverlay(PetService.this)) {
+                        showBubbleNow("给我开个设备管理，长按就能锁屏");
+                    } else {
+                        showBubbleNow("锁屏要先在系统里给我授权，去设置看看");
+                        Intent i = new Intent(PetService.this, MainActivity.class);
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        i.putExtra("askLockQuick", true);
+                        startActivity(i);
+                    }
+                    return;
+                }
+
                 Intent i = new Intent(PetService.this, MainActivity.class);
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                if (QuickLaunch.KIND_LOCK.equals(QuickLaunch.kind(PetService.this))
-                        && !QuickLaunch.lockReady(PetService.this)) {
-                    i.putExtra("askLockQuick", true);
-                }
                 startActivity(i);
             });
         }

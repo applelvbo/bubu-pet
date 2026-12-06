@@ -169,15 +169,45 @@ public final class QuickLaunch {
         }
     }
 
-    /** 弹系统自带的「激活设备管理」确认框。只声明了 force-lock，框里只会写「锁屏」 */
-    public static void askLockAdmin(Activity a) {
+    /**
+     * 系统「激活设备管理」确认框的 Intent。只声明了 force-lock，框里只会写「锁屏」。
+     */
+    public static Intent adminIntent(Context c) {
+        Intent i = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
+        i.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin(c));
+        i.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                "只用来让卜卜长按一下就能锁屏，不涉及任何其它权限。");
+        return i;
+    }
+
+    /**
+     * 已经在前台（有 Activity）时直接弹系统授权框。
+     * @return true 已经派发出去（系统框弹没弹出来由系统说了算）
+     */
+    public static boolean askLockAdmin(Context c) {
         try {
-            Intent i = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
-            i.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin(a));
-            i.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                    "只用来让卜卜长按一下就能锁屏，不涉及任何其它权限。");
-            a.startActivity(i);
-        } catch (Exception ignored) { }
+            Intent i = adminIntent(c);
+            if (!(c instanceof Activity)) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * 从悬浮窗（没有 Activity）拉起授权框：先开自家那个透明空壳，
+     * 由空壳去弹系统框。后台直接拉别家 Activity 在华为/EMUI 上会被静默拦掉。
+     */
+    public static boolean askLockAdminFromOverlay(Context c) {
+        try {
+            Intent i = new Intent(c, LockAskActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+            return true;
+        } catch (Exception e) {
+            return askLockAdmin(c);   // 空壳都起不来，退而求其次
+        }
     }
 
     /* ---------------- 应用清单 ---------------- */
