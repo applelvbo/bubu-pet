@@ -47,10 +47,15 @@ public final class QuickLaunch {
     private static final String PREF_KIND = "quickKind";
     private static final String PREF_PKG = "quickPkg";
 
-    /** 应用清单 + 图标算一遍挺费劲（一百多个包），同进程里缓存 10 分钟 */
-    private static String cachedList;
-    private static long cachedAt;
-    private static final long CACHE_MS = 10 * 60 * 1000L;
+    /** 应用清单 + 图标算一遍挺费劲（一百多个包），文件里缓存 1 天。
+        卜卜天天挂桌面，缓存太短等于每次翻抽屉都重扫一遍所有图标、重写一遍文件，
+        费电费 CPU 还伤闪存；一天一次足够，装了新应用顶多第二天才出现在列表里。 */
+    private static final long CACHE_MS = 24 * 60 * 60 * 1000L;
+
+    /** 清单文件体积上限：正常一百多个应用也就 300~400 KB。
+        超过这个数说明图标异常肥大（某些 App 塞了巨型图标），直接丢掉不带图标的版本，
+        避免这一份缓存无限长大、长期占着存储。 */
+    private static final long MAX_BYTES = 4L * 1024 * 1024;
 
     private QuickLaunch() {}
 
@@ -180,48 +185,45 @@ public final class QuickLaunch {
     /** 取缓存；过期则重建。返回 {"apps":[{"pkg","name","img"}...]} */
     public static synchronized String listJson(Context c, boolean force) {
         long now = System.currentTimeMillis();
-        if (!force && cachedList != null && now - cachedAt < CACHE_MS) return cachedList;
 
         /* 一百多个应用的图标要现画，头一次得几秒。存一份到 cache 目录，
-           进程被杀、手机重启之后也能秒开；装了新应用就等它过期再刷。 */
+           进程被杀、手机重启之后也能秒开；装了新应用就等它过期再刷。
+           不在内存里常驻这份几百 KB 的字符串：卜卜要天天挂桌面，
+           用完就交给 GC，长期驻留的内存能少一点是一点。 */
         java.io.File f = new java.io.File(c.getCacheDir(), "quick-list.json");
-        if (!force && f.isFile() && now - f.lastModified() < CACHE_MS) {
-            try {
-                String s = new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8");
-                if (s.startsWith("{\"apps\"")) {
-                    cachedList = s;
-                    cachedAt = f.lastModified();
-                    return s;
-                }
-            } catch (Throwable ignored) { }
+        if (!force && f.isFile() && now - f.lastModified() < CACHE_MS && f.length() <= MAX_BYTES) {
+            String s = readQuietly(f);
+            if (s != null && s.startsWith("{\"apps\"")) return s;
         }
 
-        cachedList = buildList(c);
-        cachedAt = now;
+        String built = buildList(c, true);
+        if (built.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_BYTES) built = buildList(c, false);  // 超限就丢掉图标
+
+        /* 只有内容变了才写盘：内容一样还天天覆盖写一遍，纯属白磨闪存。
+           重量级写操作放后台线程，别卡住打开抽屉那一下。
+           内容没变就把文件时间戳推一天，否则明天每次开抽屉都得白算一遍。 */
+        final String result = built;
+        final boolean changed = !built.equals(readQuietly(f));
+        final byte[] bytes = built.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        new Thread(() -> {
+            try {
+                if (changed) java.nio.file.Files.write(f.toPath(), bytes);
+                else f.setLastModified(System.currentTimeMillis());
+            } catch (Throwable ignored) { }
+        }, "quick-cache").start();
+        return result;
+    }
+
+    private static String readQuietly(java.io.File f) {
         try {
-            java.nio.file.Files.write(f.toPath(), cachedList.getBytes("UTF-8"));
-        } catch (Throwable ignored) { }
-        return cachedList;
+            return new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
-    /** 当前清单缓存占多少字节（给设置页显示「当前缓存 368 KB」） */
-    public static long cacheSize(Context c) {
-        java.io.File f = new java.io.File(c.getCacheDir(), "quick-list.json");
-        return f.isFile() ? f.length() : 0;
-    }
-
-    /** 「清理缓存」：删掉清单 json（一百多个图标的 base64 都在里面），内存缓存一并作废。
-     *  @return 清掉的字节数，0 表示本来就是干净的 */
-    public static synchronized long clearCache(Context c) {
-        cachedList = null;
-        cachedAt = 0;
-        java.io.File f = new java.io.File(c.getCacheDir(), "quick-list.json");
-        if (!f.isFile()) return 0;
-        long len = f.length();
-        return f.delete() ? len : 0;
-    }
-
-    private static String buildList(Context c) {
+    /** withIcon=false 时只给名字（体积兜底用），列表照样能选，只是没图标 */
+    private static String buildList(Context c, boolean withIcon) {
         PackageManager pm = c.getPackageManager();
         JSONArray arr = new JSONArray();
         String self = c.getPackageName();
@@ -260,8 +262,8 @@ public final class QuickLaunch {
         try {
             selfLabel = pm.getApplicationLabel(pm.getApplicationInfo(self, 0)).toString();
         } catch (Exception ignored) { }
-        addRow(pm, arr, self, selfLabel);
-        for (String[] r : rows) addRow(pm, arr, r[0], r[1]);
+        addRow(pm, arr, self, selfLabel, withIcon);
+        for (String[] r : rows) addRow(pm, arr, r[0], r[1], withIcon);
 
         try {
             JSONObject root = new JSONObject();
@@ -272,12 +274,12 @@ public final class QuickLaunch {
         }
     }
 
-    private static void addRow(PackageManager pm, JSONArray arr, String pkg, String label) {
+    private static void addRow(PackageManager pm, JSONArray arr, String pkg, String label, boolean withIcon) {
         try {
             JSONObject o = new JSONObject();
             o.put("pkg", pkg);
             o.put("name", label);
-            o.put("img", iconDataUrl(pm, pkg));
+            o.put("img", withIcon ? iconDataUrl(pm, pkg) : "");
             arr.put(o);
         } catch (Exception ignored) { }
     }

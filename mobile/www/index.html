@@ -391,10 +391,6 @@
       <div class="label"><span id="autostart-tip-head">还要放行系统自启</span><small id="autostart-tip-sub">华为 / 小米 / OPPO 默认会掐掉，点这里去允许</small></div>
       <div style="color:var(--accent); font-size:13.5px; white-space:nowrap">去设置 ›</div>
     </div>
-    <div class="row" id="row-clear">
-      <div class="label">清理缓存<small id="clear-sub">正在算…</small></div>
-      <button class="mini-btn" id="clear-btn">清理</button>
-    </div>
   </div>
 
   <div class="sign">
@@ -631,40 +627,6 @@
   });
   autoTip.addEventListener("click", () => {
     if (bridge && bridge.openAutostartSettings) bridge.openAutostartSettings();
-  });
-
-  /* ---------- 清理缓存：清掉抽屉那份应用清单（图标 base64 占空间） ---------- */
-  const clearBtn = document.getElementById("clear-btn");
-  const clearSub = document.getElementById("clear-sub");
-  function fmtSize(n) {
-    if (n <= 0) return "0";
-    if (n < 1024) return n + " B";
-    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
-    return (n / 1024 / 1024).toFixed(1) + " MB";
-  }
-  function paintClear() {
-    let n = 0;
-    try { if (bridge && bridge.quickCacheSize) n = bridge.quickCacheSize(); } catch (e) { }
-    clearSub.textContent = n > 0 ? "当前缓存 " + fmtSize(n) : "暂时没有缓存";
-  }
-  paintClear();
-  // 切前台时重算一次（在别处清过、或是刚装完包被系统清了，这里要跟上）
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) paintClear();
-  });
-  clearBtn.addEventListener("click", () => {
-    if (clearBtn.disabled) return;
-    clearBtn.disabled = true;
-    clearBtn.textContent = "清理中";
-    let n = 0;
-    try { if (bridge && bridge.clearQuickCache) n = bridge.clearQuickCache(); } catch (e) { }
-    quickApps = null;                 // 下次打开抽屉重新读，缺的文件会重建
-    clearSub.textContent = n > 0 ? "已清理 " + fmtSize(n) : "本来就是干净的";
-    setTimeout(() => {
-      clearBtn.disabled = false;
-      clearBtn.textContent = "清理";
-      paintClear();
-    }, 1400);
   });
 
   // 提醒声音开关：息屏通知是否播自定义提示音
@@ -1219,7 +1181,6 @@
     }
     renderApps();
     paintQuick();               // 图标可能刚拿到，顺手补一下行右侧
-    paintClear();               // 清单读完 = 缓存刚落盘，把「当前缓存」刷新成真实大小
   };
 
   /** 选中一个：写进 SharedPreferences，行右侧立刻变 */
