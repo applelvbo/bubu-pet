@@ -446,6 +446,12 @@ public class MainActivity extends BridgeActivity {
             return QuickLaunch.lockReady(MainActivity.this);
         }
 
+        /** 「清理缓存」：清掉应用清单缓存，返回清掉的字节数（0 = 本来就干净） */
+        @JavascriptInterface
+        public long clearQuickCache() {
+            return QuickLaunch.clearCache(MainActivity.this);
+        }
+
         /** 弹系统授权框（只声明了 force-lock，框里只写「锁屏」） */
         @JavascriptInterface
         public void quickLockActivate() {

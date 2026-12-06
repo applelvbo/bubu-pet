@@ -330,18 +330,6 @@
     </div>
   </div>
 
-  <!-- 长按快捷功能：按住卜卜 0.8 秒打开右边选的那个 -->
-  <div class="card">
-    <div class="row" id="row-quick">
-      <div class="label">长按快捷功能<small>按住卜卜 0.8 秒，直接打开它</small></div>
-      <div class="pick" id="quick-pick">
-        <span class="pick-ico" id="quick-ico"></span>
-        <span class="pick-name" id="quick-name">我的卜卜</span>
-        <span class="pick-chev">›</span>
-      </div>
-    </div>
-  </div>
-
   <div class="card" id="reminders">
     <div class="row" data-key="water">
       <div class="label">喝水<small>每 45 分钟提醒一次</small></div>
@@ -365,6 +353,18 @@
   </div>
   <p class="hint" id="noti-tip" style="display:none">没给通知权限，息屏后提醒收不到 —— <b>点这里去开</b></p>
 
+  <!-- 长按快捷功能：按住卜卜 0.8 秒打开右边选的那个 -->
+  <div class="card">
+    <div class="row" id="row-quick">
+      <div class="label">长按快捷功能<small>按住卜卜 0.8 秒，直接打开</small></div>
+      <div class="pick" id="quick-pick">
+        <span class="pick-ico" id="quick-ico"></span>
+        <span class="pick-name" id="quick-name">我的卜卜</span>
+        <span class="pick-chev">›</span>
+      </div>
+    </div>
+  </div>
+
   <!-- 天气设置入口：详情搬到二级页 -->
   <div class="card">
     <div class="row" id="row-weather-setting">
@@ -381,6 +381,10 @@
     <div class="row" id="autostart-tip" style="display:none">
       <div class="label"><span id="autostart-tip-head">还要放行系统自启</span><small id="autostart-tip-sub">华为 / 小米 / OPPO 默认会掐掉，点这里去允许</small></div>
       <div style="color:var(--accent); font-size:13.5px; white-space:nowrap">去设置 ›</div>
+    </div>
+    <div class="row" id="row-clear">
+      <div class="label">清理缓存<small id="clear-sub">抽屉列表加载慢的时候点一下</small></div>
+      <div style="color:var(--accent); font-size:13.5px; white-space:nowrap">清理 ›</div>
     </div>
   </div>
 
@@ -618,6 +622,28 @@
   });
   autoTip.addEventListener("click", () => {
     if (bridge && bridge.openAutostartSettings) bridge.openAutostartSettings();
+  });
+
+  /* ---------- 清理缓存：清掉抽屉那份应用清单（图标 base64 占空间） ---------- */
+  const clearRow = document.getElementById("row-clear");
+  const clearSub = document.getElementById("clear-sub");
+  const clearTipText = clearSub.textContent;
+  function fmtSize(n) {
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / 1024 / 1024).toFixed(1) + " MB";
+  }
+  clearRow.addEventListener("click", () => {
+    if (clearRow.dataset.busy) return;
+    let n = 0;
+    try { if (bridge && bridge.clearQuickCache) n = bridge.clearQuickCache(); } catch (e) { }
+    quickApps = null;                 // 下次打开抽屉重新读，缺的文件会重建
+    clearSub.textContent = n > 0 ? "已清理 " + fmtSize(n) : "本来就是干净的";
+    clearRow.dataset.busy = "1";
+    setTimeout(() => {
+      clearSub.textContent = clearTipText;
+      delete clearRow.dataset.busy;
+    }, 1800);
   });
 
   // 提醒声音开关：息屏通知是否播自定义提示音

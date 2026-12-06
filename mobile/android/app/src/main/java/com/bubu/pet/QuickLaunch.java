@@ -204,6 +204,17 @@ public final class QuickLaunch {
         return cachedList;
     }
 
+    /** 「清理缓存」：删掉清单 json（一百多个图标的 base64 都在里面），内存缓存一并作废。
+     *  @return 清掉的字节数，0 表示本来就是干净的 */
+    public static synchronized long clearCache(Context c) {
+        cachedList = null;
+        cachedAt = 0;
+        java.io.File f = new java.io.File(c.getCacheDir(), "quick-list.json");
+        if (!f.isFile()) return 0;
+        long len = f.length();
+        return f.delete() ? len : 0;
+    }
+
     private static String buildList(Context c) {
         PackageManager pm = c.getPackageManager();
         JSONArray arr = new JSONArray();
