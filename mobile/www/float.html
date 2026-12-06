@@ -208,20 +208,28 @@
     100% { transform: translateY(0)      rotate(-1.6deg) scale(1, 1); }
   }
 
-  /* 脚下的「小呼哧」：每迈一步从身后冒一小团白烟，往运动的反方向飘 */
+  /* 脚下的「小呼哧」：每迈一步从身后冒一小撮白烟（一撮几个），往运动的反方向飘 */
   .puff {
-    position: absolute; left: 50%; bottom: 3%;
-    width: calc(var(--pet-w, 120px) * .17);
-    height: calc(var(--pet-w, 120px) * .14);
-    margin-left: calc(var(--pet-w, 120px) * -.085);
+    /* 起点就往「身后」偏出去，别从身体正下方冒——那样全被身子挡住看不见 */
+    position: absolute;
+    left: calc(50% + var(--pet-w, 120px) * var(--bx, 0));
+    bottom: 4%;
+    width: calc(var(--pet-w, 120px) * .14);
+    height: calc(var(--pet-w, 120px) * .12);
+    margin-left: calc(var(--pet-w, 120px) * -.07);
     border-radius: 50%;
-    background: radial-gradient(circle, rgba(255, 255, 255, .95), rgba(255, 255, 255, 0) 72%);
+    background: radial-gradient(circle, rgba(255, 255, 255, .95) 8%, rgba(255, 255, 255, .5) 45%, rgba(255, 255, 255, 0) 72%);
+    filter: blur(.8px);                  /* 边缘虚一点，才像雾不像白点 */
     pointer-events: none;
-    animation: puffOut .5s ease-out forwards;
+    animation: puffOut .54s ease-out forwards;
+    animation-fill-mode: both;
   }
   @keyframes puffOut {
-    0%   { transform: translate(0, 0) scale(.35); opacity: .85; }
-    100% { transform: translate(var(--px, 0px), calc(var(--pet-w, 120px) * -.05)) scale(1.45); opacity: 0; }
+    0%   { transform: translate(0, calc(var(--pet-w, 120px) * var(--oy, 0)))
+                      scale(calc(.3 * var(--s, 1))); opacity: 0; }
+    18%  { opacity: .62; }
+    100% { transform: translate(var(--px, 0px), calc(var(--pet-w, 120px) * var(--py, -.05)))
+                      scale(calc(1.35 * var(--s, 1))); opacity: 0; }
   }
 
   .show { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .22s ease; }
@@ -462,6 +470,8 @@
       </div>
       </div>
       </div>
+      <!-- 身体上层：只放走路扬起的尘。放上层才不会被自己身子整块盖掉 -->
+      <div class="fx" id="fxw"></div>
       <div class="fx" id="fx">
         <div id="fxc"></div>
       </div>
@@ -474,6 +484,7 @@
     const pet = document.getElementById("pet");
     const fx = document.getElementById("fx");
     const fxb = document.getElementById("fxb");        // 身体下层，只放落地烟尘
+    const fxw = document.getElementById("fxw");        // 身体上层，只放走路的扬尘
     const fxc = document.getElementById("fxc");        // 应援专用层：纸飞机 + 音符
     const bridge = window.AndroidPet || null;
 
@@ -756,14 +767,24 @@
        dir = 1 往右 / -1 往左 / 0 停下。方向交给原生判断，这里只管表演。 */
     let puffTimer = 0;
 
+    /* 迈一步冒一小撮：三团大小不一、错开几十毫秒，铺在脚后跟两侧，
+       看着像一脚蹬起来的尘，而不是一颗孤零零的白点 */
     function puff(dir) {
-      const el = document.createElement("i");
-      el.className = "puff";
-      // 烟往身后飘：往右走就往左飘，往左走就往右飘
       const back = dir > 0 ? -1 : 1;
-      el.style.setProperty("--px", (back * (5 + Math.random() * 9)).toFixed(1) + "px");
-      fxb.appendChild(el);
-      setTimeout(() => el.remove(), 520);
+      // 每步四小团，从脚边一路排到身侧（挤一起就成一坨，必须拉开）
+      for (let i = 0; i < 4; i++) {
+        const el = document.createElement("i");
+        el.className = "puff";
+        const bx = [0.30, 0.37, 0.33, 0.39][i], oy = [0.01, -0.10, -0.21, -0.31][i];
+        el.style.setProperty("--bx", (back * (bx + Math.random() * 0.02)).toFixed(3));
+        el.style.setProperty("--oy", (oy + Math.random() * 0.015).toFixed(3));
+        el.style.setProperty("--px", (back * (4 + Math.random() * 8)).toFixed(1) + "px");
+        el.style.setProperty("--py", (-0.03 - Math.random() * 0.05).toFixed(3));   // 往上飘
+        el.style.setProperty("--s", (0.75 + Math.random() * 0.5).toFixed(2));      // 大小不一
+        el.style.animationDelay = (i * 45) + "ms";
+        fxw.appendChild(el);
+        setTimeout(() => el.remove(), 600 + i * 45);
+      }
     }
 
     window.cmdWalk = (dir) => {
