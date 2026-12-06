@@ -92,7 +92,7 @@
   @keyframes rise { from { transform: translateY(100%); } to { transform: none; } }
   @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 
-  /* 左滑关掉二级界面：手指往左拖，抽屉跟着走；松手够远就滑出去 */
+  /* 往下拖关掉二级界面：手指按着抽屉往下沉，松手沉够就关掉，不够就弹回 */
   .sheet { touch-action: pan-y; }
   .sheet.drag { animation: none; transition: none; }
   .mask.dragging { animation: none; }
@@ -125,7 +125,7 @@
   .pick-chev { color: #d6b9a8; font-weight: 400; font-size: 15px; }
 
   /* 选择抽屉：列表单独滚，头尾固定 */
-  .sheet.q { display: flex; flex-direction: column; max-height: 76vh; padding: 10px 0 8px; }
+  .sheet.q { display: flex; flex-direction: column; max-height: 76vh; padding: 10px 0 calc(8px + env(safe-area-inset-bottom)); }
   .grab { width: 38px; height: 4px; border-radius: 2px; background: #e3d8cf; margin: 0 auto 10px; flex: none; }
   .sheet-head { padding: 0 20px 12px; border-bottom: 1px solid var(--line); flex: none; }
   .qlist { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 8px 10px 4px; flex: 1; }
@@ -158,7 +158,7 @@
   }
   .qloading { padding: 18px 12px; font-size: 13px; color: var(--sub); }
   .sheet-foot { padding: 10px 20px calc(4px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); flex: none; }
-  .big-btn[disabled] { opacity: .75; }
+.big-btn[disabled] { opacity: .75; }
 
   .card {
     background: #fff; border-radius: 16px; overflow: hidden;
@@ -325,13 +325,6 @@
       <div class="label">惹他生气<small>变蓝色怒卜卜，冒火 6 秒</small></div>
       <div style="font-size:18px">👿</div>
     </div>
-    <div class="row rule-row">
-      <p class="rule"><span class="rule-ico">👆</span><span id="hint">点卜卜一下唱歌词 · 4 秒内连点 5 下会炸毛</span></p>
-    </div>
-  </div>
-
-  <!-- 长按快捷功能：按住卜卜 0.8 秒打开右边选的那个 -->
-  <div class="card">
     <div class="row" id="row-quick">
       <div class="label">长按快捷功能<small>按住卜卜 0.8 秒，直接打开它</small></div>
       <div class="pick" id="quick-pick">
@@ -339,6 +332,9 @@
         <span class="pick-name" id="quick-name">我的卜卜</span>
         <span class="pick-chev">›</span>
       </div>
+    </div>
+    <div class="row rule-row">
+      <p class="rule"><span class="rule-ico">👆</span><span id="hint">点卜卜一下唱歌词 · 4 秒内连点 5 下会炸毛</span></p>
     </div>
   </div>
 
@@ -471,6 +467,15 @@
       <div class="sheet-sub">上下滑着挑一个，选中就是它了</div>
     </div>
     <div class="qlist" id="q-list">
+      <div class="qitem" data-kind="none">
+        <div class="qtile" style="background:#b9a99a">🚫</div>
+        <div class="qtx">
+          <div class="qnm">不用了</div>
+          <div class="qsub">长按不打开任何东西，还是打开卜卜设置</div>
+        </div>
+        <div class="qmark"></div>
+      </div>
+      <div class="qdivider"></div>
       <div class="qgroup">系统动作</div>
       <div class="qitem" data-kind="lock">
         <div class="qtile" style="background:#5b6472">🌙</div>
@@ -491,9 +496,6 @@
       <div class="qdivider"></div>
       <div class="qgroup">手机里的应用</div>
       <div id="q-apps"><div class="qloading">读取中…</div></div>
-    </div>
-    <div class="sheet-foot">
-      <button class="sheet-cancel" id="q-none">不用了，长按还是打开设置页</button>
     </div>
   </div>
 </div>
@@ -973,11 +975,12 @@
 
   let quick = { kind: "app", pkg: "", name: "我的卜卜", lockReady: false };
   let quickApps = null;          // 应用清单（含 data URI 图标），第一次打开抽屉时拉
+  let qOpenedAt = 0;             // 抽屉打开的时刻，用来吞掉那次重复派发的点击
 
   function tileFor(kind) {
     if (kind === "lock") return { emoji: "🌙", color: "#5b6472" };
     if (kind === "sys") return { emoji: "⚙️", color: "#8e9196" };
-    if (kind === "none") return { emoji: "·", color: "#cbbfae" };
+    if (kind === "none") return { emoji: "🚫", color: "#b9a99a" };
     return { emoji: "🥕", color: "#ff9a4d" };
   }
 
@@ -1053,6 +1056,7 @@
 
   function openQuick() {
     qMask.hidden = false;
+    qOpenedAt = Date.now();     // 打开抽屉那一下的点击会被重复派发，别让它顺手选中条目
     // 每次打开都从头开始：WebView 会记住上次的滚动位置，不归零会直接停在半截
     const l = document.getElementById("q-list");
     if (l) l.scrollTop = 0;
@@ -1062,12 +1066,12 @@
 
   function closeQuick() { qMask.hidden = true; }
 
-  /* ---------- 左滑关掉二级界面（不退出 App） ----------
-     手指在抽屉上横向往左拖，抽屉跟手走；松手拖过屏宽 22%（至少 90px）就滑出去，
-     没拖够就弹回来。竖向仍然是列表滚动，互不干扰。 */
-  function attachSwipeClose(mask, sheet) {
+  /* ---------- 往下拖关掉二级界面（不退出 App） ----------
+     手指在抽屉上往下拖，抽屉跟手往下沉；松手沉过抽屉高度 30%（至少 110px）就关掉，
+     没沉够弹回原位。往上拖、以及列表已经滚过时的往下拖，都交还给列表滚动。 */
+  function attachSwipeClose(mask, sheet, scroller) {
     if (!mask || !sheet) return;
-    let x0 = 0, y0 = 0, dx = 0, axis = null, active = false, closing = false;
+    let y0 = 0, dy = 0, axis = null, active = false, closing = false, canDrag = true;
 
     function clear() {
       mask.classList.remove("dragging");
@@ -1080,45 +1084,46 @@
 
     sheet.addEventListener("touchstart", (e) => {
       if (closing || e.touches.length !== 1) return;
-      x0 = e.touches[0].clientX;
       y0 = e.touches[0].clientY;
       axis = null;
-      dx = 0;
+      dy = 0;
       active = false;
+      // 手指落在可滚动列表里、而列表已经滚上去了 → 这一次不抢手势
+      const inList = !!scroller && scroller.contains(e.target);
+      canDrag = !inList || scroller.scrollTop <= 0;
     }, { passive: true });
 
     sheet.addEventListener("touchmove", (e) => {
       if (closing || e.touches.length !== 1) return;
-      const mx = e.touches[0].clientX - x0;
       const my = e.touches[0].clientY - y0;
       if (!axis) {
-        if (Math.abs(mx) < 12 && Math.abs(my) < 12) return;
-        // 横向明显大才算左滑，否则交给列表滚动
-        axis = Math.abs(mx) > Math.abs(my) * 1.2 ? "x" : "y";
-        if (axis === "x") {
+        if (Math.abs(my) < 10) return;
+        // 只有「往下 + 列表在顶部」才算拖抽屉；往上、横向都留给页面自己
+        axis = (canDrag && my > 0) ? "down" : "page";
+        if (axis === "down") {
           active = true;
           mask.classList.add("dragging");
           sheet.classList.add("drag");
         }
       }
-      if (axis !== "x") return;
+      if (axis !== "down") return;
       if (e.cancelable) e.preventDefault();
-      dx = mx < 0 ? mx : Math.min(26, mx * 0.25);   // 往右只给一点阻尼
-      const w = sheet.offsetWidth || 320;
-      sheet.style.transform = "translateX(" + dx + "px)";
-      mask.style.backgroundColor = "rgba(46,32,24," + Math.max(.04, .42 * (1 + dx / w)) + ")";
+      dy = my > 0 ? my : 0;
+      const h = sheet.offsetHeight || 400;
+      sheet.style.transform = "translateY(" + dy + "px)";
+      mask.style.backgroundColor = "rgba(46,32,24," + Math.max(.04, .42 * (1 - dy / h)) + ")";
     }, { passive: false });
 
     function end() {
       if (!active) { clear(); return; }
       active = false;
-      const w = sheet.offsetWidth || 320;
-      if (dx < -Math.min(90, w * 0.22)) {
-        // 够远了：滑出去再收起来
+      const h = sheet.offsetHeight || 400;
+      if (dy > Math.min(110, h * 0.3)) {
+        // 沉够了：往下沉出屏幕，再收起来
         closing = true;
         sheet.style.transition = "transform .22s cubic-bezier(.4,0,1,.6)";
         mask.style.transition = "background-color .22s ease";
-        sheet.style.transform = "translateX(-100%)";
+        sheet.style.transform = "translateY(110%)";
         mask.style.backgroundColor = "rgba(46,32,24,0)";
         setTimeout(() => {
           mask.hidden = true;
@@ -1126,22 +1131,22 @@
           clear();
         }, 230);
       } else {
-        // 没拖够：弹回原位
+        // 没沉够：弹回原位
         sheet.style.transition = "transform .2s ease";
         mask.style.transition = "background-color .2s ease";
         sheet.style.transform = "";
         mask.style.backgroundColor = "";
         setTimeout(clear, 210);
       }
-      dx = 0;
+      dy = 0;
     }
 
     sheet.addEventListener("touchend", end);
     sheet.addEventListener("touchcancel", end);
   }
 
-  attachSwipeClose(qMask, document.querySelector("#q-mask .q"));
-  attachSwipeClose(maskEl, document.getElementById("upd-sheet"));
+  attachSwipeClose(qMask, document.querySelector("#q-mask .q"), document.getElementById("q-list"));
+  attachSwipeClose(maskEl, document.getElementById("upd-sheet"), null);
 
   /** 返回键 / 系统侧滑返回：先关二级界面，不要整个 App 退出去 */
   window.__petBack = () => {
@@ -1173,9 +1178,13 @@
   }
 
   document.getElementById("row-quick").addEventListener("click", openQuick);
-  qMask.addEventListener("click", (e) => { if (e.target === qMask) closeQuick(); });
+  qMask.addEventListener("click", (e) => {
+    if (Date.now() - qOpenedAt < 400) return;         // 打开那一下的重复点击，忽略
+    if (e.target === qMask) closeQuick();
+  });
 
   document.getElementById("q-list").addEventListener("click", (e) => {
+    if (Date.now() - qOpenedAt < 400) return;         // 同上：别把「打开抽屉」当成「选中条目」
     const el = e.target.closest(".qitem");
     if (!el) return;
     const kind = el.dataset.kind || "app";
@@ -1189,10 +1198,6 @@
       return;
     }
     chooseQuick(kind, pkg, name);
-  });
-
-  document.getElementById("q-none").addEventListener("click", () => {
-    chooseQuick("none", "", "不用了");
   });
 
   // 初始化：先拿选中项（很小，同步），清单等打开抽屉时再拉
