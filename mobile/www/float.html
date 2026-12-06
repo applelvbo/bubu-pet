@@ -505,12 +505,18 @@
     const ACTIONS = ["fidget", "tilt-l", "tilt-r", "tap", "cheer"];
     let actionTimer = 0;
 
-    /* 应援期间原生那边不该拿陀螺仪推着走：开 / 停都报一声（只报状态变化） */
+    /* 应援、生气这两个「表演」期间，原生那边不该拿陀螺仪推着走：开 / 停都报一声（只报变化） */
     let cheerOn = false;
     function notifyCheer(on) {
       if (cheerOn === !!on) return;
       cheerOn = !!on;
       try { if (bridge && bridge.setCheering) bridge.setCheering(cheerOn); } catch (e) { }
+    }
+    let angryOn = false;
+    function notifyAngry(on) {
+      if (angryOn === !!on) return;
+      angryOn = !!on;
+      try { if (bridge && bridge.setAngry) bridge.setAngry(angryOn); } catch (e) { }
     }
 
     function play(cls, ms) {
@@ -640,6 +646,8 @@
       if (on === angry) return;
       angry = on;
       ACTIONS.forEach((c) => pet.classList.remove(c));
+      notifyCheer(false);              // 生气会把应援顶掉：顺手告诉原生，别一直锁着陀螺仪
+      notifyAngry(on);
       pet.classList.toggle("angry", on);
       clearTimeout(angryTimer);
       clearInterval(flameTimer);
