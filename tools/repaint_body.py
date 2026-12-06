@@ -150,6 +150,7 @@ def contact(items, path):
         im.thumbnail((cell - 16, cell - 16), Image.LANCZOS)
         sheet.paste(im, (x + (cell - im.width) // 2, top + (cell - im.height) // 2), im)
         d.text((x + 4, 14), label, fill=(80, 80, 92), font=font)
+    path.parent.mkdir(parents=True, exist_ok=True)   # docs/ 不入库，clone 下来没有这个目录
     sheet.save(path)
     print("preview ->", path)
 

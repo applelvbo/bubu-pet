@@ -17,6 +17,9 @@ release/
 *.part1
 *.part2
 
+# ---------- 本地截图 / 效果图（仅自用，不入库） ----------
+docs/
+
 # ---------- 密钥与凭据（绝对不要提交） ----------
 mobile/.gitee-token
 mobile/.gitee-repo

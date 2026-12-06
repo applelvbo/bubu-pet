@@ -147,7 +147,6 @@ assets/                 待机与生气形象、叶子层、应援素材、提�
 tools/                  生成素材 / 图标 / 效果图，打包，各类自测脚本
 mobile/                 Android 版（www 页面 + android 原生悬浮窗）
 parts/                  商品图拆出来的部件（身体 / 叶子 / 眼白 / 瞳孔 / 嘴 / 怒眉）
-docs/                   效果截图
 ```
 
 <details>
@@ -207,7 +206,7 @@ node tools/check-bridge.js   # 桥接：页面调的方法 preload 里都有
 `eyeL/eyeR.png`、`pupilL/pupilR.png` 是眼白和瞳孔，瞳孔单独一层跟着鼠标转。
 叶子和嘴不再拆分：整只一起呼吸反而最干净，不会出现切缝或重影。
 
-**拆件**：`python3 tools/split_parts.py` 把两张商品图拆成部件，效果图见 `docs/parts-preview.png`。
+**拆件**：`python3 tools/split_parts.py` 把两张商品图拆成部件。对比预览图会写到本地 `docs/`（仅自用，不入库）。
 
 ---
 

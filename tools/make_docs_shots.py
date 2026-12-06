@@ -3,6 +3,7 @@
 用法：python3 tools/make_docs_shots.py /tmp/idle.png docs/screenshot-idle.png
 """
 import sys
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -30,6 +31,7 @@ def main():
     im = im.resize((round(im.width * scale), round(im.height * scale)), Image.LANCZOS)
     canvas = desktop()
     canvas.alpha_composite(im, (W - im.width - 10, H - im.height - 10))
+    Path(out).parent.mkdir(parents=True, exist_ok=True)   # docs/ 不入库，目录可能不存在
     canvas.convert("RGB").save(out, quality=95)
     print(out, canvas.size)
 
