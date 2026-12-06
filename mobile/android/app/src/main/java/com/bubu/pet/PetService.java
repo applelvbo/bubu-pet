@@ -261,13 +261,18 @@ public class PetService extends Service {
                     } else if (Intent.ACTION_SCREEN_ON.equals(a)) {
                         screenOff = false;
                         syncSensor();
+                        checkUpdateOnceADay();         // 手机今天第一次被拿起来：顺手看看有没有新版
                         onScreenOn();
+                    } else if (Intent.ACTION_USER_PRESENT.equals(a)) {
+                        // 解开了锁（有些机器亮屏和解锁之间会隔一会儿，这里再兜一次；重复会被闸挡掉）
+                        checkUpdateOnceADay();
                     }
                 }
             };
             android.content.IntentFilter f = new android.content.IntentFilter();
             f.addAction(Intent.ACTION_SCREEN_ON);
             f.addAction(Intent.ACTION_SCREEN_OFF);
+            f.addAction(Intent.ACTION_USER_PRESENT);   // 解锁那一刻：比亮屏更贴近「打开手机」
             // Android 14 (targetSdk 34) 起，动态注册系统广播必须显式 exported，
             // 否则默认 NOT_EXPORTED 收不到 SCREEN_ON
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -476,6 +481,15 @@ public class PetService extends Service {
     }
 
     /* ---------------- 有更新：头顶一个小气泡，点了去更新 ---------------- */
+
+    /**
+     * 每天第一次用手机时查一次更新 —— 不用打开 App，卜卜自己就知道。
+     * 一天只真联网一次，其余时候这个调用一秒返回；有新版照样由监听器挂出头顶气泡。
+     */
+    private void checkUpdateOnceADay() {
+        boolean fired = UpdateChecker.checkOncePerDay(this, null);
+        if (fired) android.util.Log.i("BubuUpdate", "daily check fired");
+    }
 
     /** 查一次更新，有新版就在卜卜头顶挂个「有更新 ❗」 */
     private void checkUpdateTip() {
