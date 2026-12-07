@@ -374,7 +374,9 @@ body.app { background: transparent; }
 /* ---------- 气泡 ---------- */
 .bubble {
   position: absolute;
-  left: 50%;
+  /* --bx：贴到屏幕两侧时气泡整体横移的像素（见 pet.js clampBubbleX），
+     0 就是正常以宠物为中心 */
+  left: calc(50% + var(--bx, 0px));
   top: auto;   /* 关键：显式 auto，否则 Chromium 会把 top 解析成 0 覆盖 bottom，气泡贴顶压头 */
   /* 气泡底部（三角尖端）锚定在胡萝卜缨子（绿叶）顶端上方，文字越多越往上长。
      真机实测：叶子顶端距画布底部 82.14%，尾巴突出 6px 正好补足，故 bottom=82%
@@ -388,7 +390,8 @@ body.app { background: transparent; }
      系数 2.85 是量出来的：s 档画布 85 → 242px，m/l 档撑到上限 252。
      以前用 2.25，s 档只有 191px，天气那三行每行 17 个字全被折成两行、变六行顶出窗口；
      气泡是按窗口宽度放的，跟宠物大小没必然关系，小档也该给足宽度。 */
-  max-width: min(252px, calc(var(--pet-w) * 2.85));
+  /* --bw：宠物贴边时按「窗口 ∩ 屏幕」剩下多少宽临时收窄，别顶出屏幕 */
+  max-width: min(252px, calc(var(--pet-w) * 2.85), var(--bw, 9999px));
   text-wrap: wrap;
   padding: 9px 13px;
   border-radius: 15px;
@@ -418,7 +421,8 @@ body.app { background: transparent; }
 .bubble::after {
   content: "";
   position: absolute;
-  left: 50%;
+  /* 气泡横移了，尾巴要跟着回来，才能一直指在宠物头顶 */
+  left: calc(50% + var(--tail, 0px));
   bottom: -6px;
   width: 12px;
   height: 12px;

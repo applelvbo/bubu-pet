@@ -42,6 +42,39 @@ let remindTimer = null;
 let ignoring = null;
 let quitting = false;
 
+/* ---------- 出错日志 ----------
+   主进程里任何一个未捕获异常，Electron 都会弹「A JavaScript error occurred in the
+   main process」那个灰框，还会打断使用。坐标类异常（NaN/undefined）最常见，
+   所以这里统一拦在入口，写一份日志到用户目录，不再弹框。 */
+function logError(msg) {
+  try {
+    const line = `[${new Date().toISOString()}] ${msg}\n`;
+    fs.appendFileSync(path.join(app.getPath("userData"), "error.log"), line);
+  } catch { /* 日志写不进去不影响运行 */ }
+  if (process.env.PET_TRACE) console.log("ERR " + msg);
+}
+
+/* 兜底：还有没拦住的主进程异常时只记日志，不弹那个灰框打断使用 */
+process.on("uncaughtException", (err) => {
+  logError("uncaughtException: " + ((err && err.stack) || err));
+});
+process.on("unhandledRejection", (err) => {
+  logError("unhandledRejection: " + ((err && err.stack) || err));
+});
+
+/* 窗口定位统一入口：Math.round(NaN)/Math.round(undefined) 会得到 NaN，
+   直接塞给 setPosition 就是「conversion failure from」，主进程当场抛异常。
+   这里挡一道，非法值只记日志不调用。 */
+function safePos(x, y, animate = false) {
+  if (!win || win.isDestroyed()) return;
+  const nx = Math.round(x), ny = Math.round(y);
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+    logError(`setPosition 非法坐标 x=${x} y=${y} | shift=${viewShift} | ${new Error().stack.split("\n")[2] || ""}`);
+    return;
+  }
+  win.setPosition(nx, ny, animate);
+}
+
 /* ---------- 物理引擎状态（对应移动端 PetService.DragHost）----------
    窗口位置由主进程驱动：拖动时采样速度，松手后逐帧积分重力/反弹/贴边。
    坐标用浮点 px/py 累积，lp.x/lp.y 是窗口左上角绝对像素。 */
@@ -109,9 +142,15 @@ function bounds() {
 function launchPhysics(vx, vy) {
   const b = bounds();
   const [x] = win.getPosition();
+  // 速度来源是拖动采样的瞬时值，极端情况下（切屏、鼠标事件乱序）可能不是数，
+  // 一旦 NaN 灌进物理体，之后每帧 setPosition 都会抛异常，整只宠物卡死。
+  vx = Number.isFinite(vx) ? vx : 0;
+  vy = Number.isFinite(vy) ? vy : 0;
   const y = virtualY();
   const body = {
-    px: x, py: y,                  // 浮点位置
+    // 浮点位置：窗口位置理论上是整数，但真拿到非法值时夹回边界，别让宠物飞到场外
+    px: Math.max(b.x, Math.min(Number.isFinite(x) ? x : b.x, b.maxX)),
+    py: Number.isFinite(y) ? y : b.y,
     vx, vy,
     state: 0,                      // 0=空中 1=地面滑行
     bounces: 0,
@@ -150,6 +189,21 @@ function stopPhysLoop() {
 }
 
 function stepPhysics(body) {
+  // 兜底：坐标一旦非法就地复位，别让 setPosition 抛异常把整个主进程打断
+  if (!Number.isFinite(body.px) || !Number.isFinite(body.py)
+      || !Number.isFinite(body.vx) || !Number.isFinite(body.vy)) {
+    logError(`物理体坐标非法 px=${body.px} py=${body.py} vx=${body.vx} vy=${body.vy}，已复位`);
+    const b = bounds();
+    const [wx, wy] = win.getPosition();
+    body.px = Math.max(b.x, Math.min(Number.isFinite(wx) ? wx : 0, b.maxX));
+    body.py = Math.max(b.y, Math.min(Number.isFinite(wy) ? wy : b.y, b.maxY));
+    body.vx = 0; body.vy = 0; body.state = 1; body.bounces = 1;
+    body.sx = 1; body.sy = 1; body.sxv = 0; body.syv = 0;
+    body.lastT = Date.now();
+    savePos();
+    stopPhysLoop();
+    return;
+  }
   const now = Date.now();
   let dt = (now - body.lastT) / 1000;
   body.lastT = now;
@@ -238,7 +292,7 @@ function stepPhysics(body) {
   }
 
   const wy = Math.max(b.y, Math.round(body.py));
-  win.setPosition(Math.round(body.px), wy, false);
+  safePos(Math.round(body.px), wy, false);
   setShift(wy - Math.round(body.py));
 
   // 挤压回弹弹簧
@@ -1389,6 +1443,7 @@ function setShift(px) {
 ipcMain.on("pet:drag-start", () => {
   if (!win) return;
   stopPhysLoop();                 // 抓住就停下所有飞行
+  dragVel = null;                 // 每次重新抓都清零，别沿用上一次拖动留下的速度
   const c = screen.getCursorScreenPoint();
   const [wx] = win.getPosition();
   // 抓取点和「虚拟位置」对齐，宠物就不会在抓起来的瞬间上下跳一下
@@ -1428,7 +1483,7 @@ ipcMain.on("pet:drag-move", () => {
   if (nx >= b.maxX - snap) nx = b.maxX;
   if (ny >= b.maxY - PHYS.FLOOR_MARGIN - snap) ny = b.maxY - PHYS.FLOOR_MARGIN;
 
-  win.setPosition(nx, ny, false);
+  safePos(nx, ny, false);
   setShift(ny - vy);        // 顶住的那一段 = 虚拟位置和实际窗口位置的差
 });
 
@@ -1467,7 +1522,7 @@ function stickTo(side) {
     if (!win || win.isDestroyed()) { clearInterval(t); return; }
     const f = Math.min(1, (Date.now() - start) / dur);
     const ease = 1 - Math.pow(1 - f, 1.7);
-    win.setPosition(Math.round(fx + (tx - fx) * ease), fy, false);
+    safePos(Math.round(fx + (tx - fx) * ease), fy, false);
     if (f >= 1) { clearInterval(t); savePos(); }
   }, 1000 / 60);
 }

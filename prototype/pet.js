@@ -98,8 +98,9 @@
       // 天气这种三行信息一次性贴出来，逐字打会一直跳行
       txt.textContent = text;
       // 极端长文案（长城市名 + 长天气描述 + 两条提醒）仍可能撑到四行以上，
-      // 而窗口顶部空间是固定的，这时自动缩字号兜住，不让文字被窗口裁掉
-      requestAnimationFrame(fitBubble);
+      // 而窗口顶部空间是固定的，这时自动缩字号兜住，不让文字被窗口裁掉。
+      // 先按屏幕边界收窄/横移，再按最终宽度算高度。
+      requestAnimationFrame(() => { clampBubbleX(); fitBubble(); });
     } else {
       let i = 0;
       typeTimer = setInterval(() => {
@@ -108,6 +109,8 @@
       }, 40);
     }
 
+    bxKey = "";
+    if (!bxWatching) requestAnimationFrame(watchBubbleX);
     sayTimer = setTimeout(() => bubble.classList.remove("show"), hold || (3400 + text.length * 80));
   }
 
@@ -132,6 +135,64 @@
       size -= 0.4;
       bubble.style.fontSize = size + "px";
     }
+  }
+
+  /* 气泡横向贴边：宠物跑到屏幕两侧时，气泡以它为中心就会顶出屏幕（被窗口裁掉一半）。
+     这里把气泡在窗口里横移一段，让它整个落在「窗口 ∩ 屏幕」内；尾巴跟着回移，仍然指在
+     宠物头顶上。放不下就把气泡收窄（宁可多折两行，也别出界）。 */
+  function clampBubbleX() {
+    if (!inApp) { bubble.style.removeProperty("--bx"); bubble.style.removeProperty("--tail"); bubble.style.removeProperty("--bw"); return; }
+    if (!bubble.offsetWidth) return;
+
+    const pr = pet.getBoundingClientRect();
+    const center = pr.left + pr.width / 2;                    // 宠物中心（窗口坐标）
+    const winLeft = typeof window.screenX === "number" ? window.screenX : 0;
+    const winW = document.documentElement.clientWidth;
+    const scr = window.screen || {};
+    const dispLeft = typeof scr.availLeft === "number" ? scr.availLeft : 0;
+    const dispW = scr.availWidth || winW;
+    const pad = 4;
+    const lo = Math.max(0, dispLeft - winLeft) + pad;          // 窗口坐标下气泡左边界
+    const hi = Math.min(winW, dispLeft + dispW - winLeft) - pad;
+    if (hi - lo < 40) return;
+
+    // CSS 里给的默认上限（252 和 2.85×画布宽取小），不够就按剩余宽度收窄
+    const petW = parseFloat(getComputedStyle(pet).getPropertyValue("--pet-w")) || 108;
+    const defMax = Math.min(252, Math.round(petW * 2.85));
+    const allow = Math.floor(hi - lo);
+    const target = Math.min(defMax, allow);
+    if (target < defMax) bubble.style.setProperty("--bw", target + "px");
+    else bubble.style.removeProperty("--bw");
+
+    const W = Math.min(bubble.offsetWidth, allow);
+    const half = W / 2;
+    let bx = 0;
+    if (center - half < lo) bx = lo + half - center;
+    else if (center + half > hi) bx = hi - half - center;
+    bx = Math.round(bx);
+    bubble.style.setProperty("--bx", bx + "px");
+
+    // 尾巴瞄准宠物中心，但不许跑出气泡两头（太窄时夹在圆角内侧）
+    const tailPos = Math.min(W - 12, Math.max(12, half - bx));
+    bubble.style.setProperty("--tail", Math.round(tailPos - half) + "px");
+  }
+
+  /* 宠物被拖着走时窗口一直移动，screenX 变了要重算一次贴边；
+     气泡显示期间才跑，平时零开销。 */
+  let bxKey = "";
+  let bxWatching = false;
+  function watchBubbleX() {
+    if (!bubble.classList.contains("show")) { bxWatching = false; return; }
+    if (!bxWatching) bxWatching = true;
+    const key = `${Math.round(window.screenX)}|${bubble.textContent.length}|${sizeKey}`;
+    if (key !== bxKey) {
+      bxKey = key;
+      const before = bubble.style.getPropertyValue("--bw");
+      clampBubbleX();
+      // 收窄/放宽会改行数、改高度，得重新按窗口顶部空间缩字号，别让第一行被顶出去
+      if (before !== bubble.style.getPropertyValue("--bw")) fitBubble();
+    }
+    requestAnimationFrame(watchBubbleX);
   }
 
   /* ---------- 粒子 ---------- */
@@ -531,6 +592,7 @@
       y = Math.max(20, vh - h - (narrow ? 6 : 24));
     }
     setPos(Math.min(x, vw - w - 4), Math.min(y, vh - h - 4));
+    if (bubble.classList.contains("show")) { bxKey = ""; clampBubbleX(); }
   }
 
   requestAnimationFrame(() => requestAnimationFrame(layout));
