@@ -276,8 +276,7 @@ function springStep(body, dt) {
 function savePos() {
   if (!win) return;
   const [wx, wy] = win.getPosition();
-  // shift 一起存：窗口停在菜单栏时，宠物在窗口里还被顶上去了多少，重启要还原
-  writeState({ x: wx, y: wy, shift: viewShift });
+  writeState({ x: wx, y: wy });
 }
 
 /* ---------- 状态存取 ---------- */
@@ -357,7 +356,6 @@ function createWindow() {
     broadcastState();
     /* 上次是挂在菜单栏上的（窗口顶就在 workArea.y），把窗口内的位移也还原，
        否则重启后宠物会莫名往下掉一大截。等页面脚本就绪再发，不然收不到。 */
-    setShift(readState().shift || 0);
     // 开场白说完再把今天的天气挂上去（每天只挂一次）
     setTimeout(autoWeatherOnce, 4200);
   });
@@ -1398,19 +1396,14 @@ ipcMain.on("pet:drag-end", () => {
   lastDragPoint = null;
   if (!win) return;
 
-  // 松手时还挂在菜单栏上（窗口顶被钳住、宠物在窗口里被顶上去）：
-  // 就停在那儿，不掉下来也不弹回去 —— 拖哪停哪。
-  if (viewShift > 0) {
-    savePos();
-    return;
-  }
-
   const b = bounds();
   const [wx] = win.getPosition();
+  // 在顶部松手：贴不贴边都交给重力，一律掉下来（贴边吸附只对半空的左右墙生效）
+  const atTop = virtualY() <= b.y - maxShift() + 8;
   // 松手时贴边就吸住，否则交给重力
-  if (wx <= b.x + PHYS.SNAP) {
+  if (!atTop && wx <= b.x + PHYS.SNAP) {
     stickTo(-1);
-  } else if (wx >= b.maxX - PHYS.SNAP) {
+  } else if (!atTop && wx >= b.maxX - PHYS.SNAP) {
     stickTo(1);
   } else {
     launchPhysics(v.vx, v.vy);
