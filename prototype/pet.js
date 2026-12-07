@@ -472,11 +472,13 @@
   }
 
   let userMoved = false;
+  let recapture = 0;          // 拖动中重新抓指针的次数（防死循环）
 
   pet.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     dragging = true;
     moved = false;
+    recapture = 0;
     longPressed = false;
     startX = e.clientX;
     startY = e.clientY;
@@ -506,6 +508,10 @@
 
   pet.addEventListener("pointermove", (e) => {
     if (!dragging) return;
+    /* 兜底：松手那一下偶尔会丢（窗口正跟着光标跑的时候，系统可能把 up 判给了桌面），
+       up 一丢 dragging 就永远是 true，之后鼠标一动卜卜就跟着跑 —— 能一路跑到屏幕外面去。
+       现代浏览器每次 move 都带 buttons 位掩码，这里看到「没按键了却还在动」就直接收尾。 */
+    if (e.buttons === 0) { finishDrag(); return; }
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
     if (!moved && Math.hypot(dx, dy) > 4) { moved = true; clearTimeout(pressTimer); }
@@ -542,7 +548,23 @@
 
   // 兜底三件套：指针在别的元素上松开、捕获丢了、窗口被抢焦点
   document.addEventListener("pointerup", () => { if (dragging) finishDrag(); });
-  pet.addEventListener("lostpointercapture", () => { if (dragging) finishDrag(); });
+  // 同上：捕获丢了以后 move 可能只到 document，一并兜住（顺便继续喂拖动）
+  document.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    if (e.buttons === 0) { finishDrag(); return; }
+    if (moved && inApp) desk.dragMove();
+  });
+  /* 捕获丢了 ≠ 松手。Windows 上窗口跟着光标移动会触发 WM_CAPTURECHANGED，Chromium
+     顺手就把指针捕获放掉，这里以前当「松手」收尾 —— 于是拖到一半卜卜忽然掉下去
+     （高度一变低、能抓的范围也跟着往下挪），用户看到的就是「拖着拖着它自己沉下去了」。
+     现在捕获丢了就重新抓回来，真松手交给 pointerup / buttons=0 判。 */
+  pet.addEventListener("lostpointercapture", (e) => {
+    if (!dragging) return;
+    if (recapture < 6) {
+      recapture++;
+      try { pet.setPointerCapture(e.pointerId); return; } catch { /* 抓不回来就靠窗口级监听 */ }
+    }
+  });
   window.addEventListener("blur", () => { if (dragging) finishDrag(); });
 
   function onClick(e) {
