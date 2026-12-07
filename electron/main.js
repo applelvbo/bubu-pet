@@ -255,20 +255,31 @@ function bounds(useSize) {
 let geoTimer = null;
 let geoTick = 0;
 let geoHold = 0;            // applySize/createWindow 正在摆位置时别插手（它们自己会夹）
-let sizeBad = 0;            // 尺寸连续几次不对
-let sizeFixAt = 0;          // 上次纠正尺寸的时间
-let sizeGiveUp = false;     // 纠正了还是不认 → 放弃，别跟系统打架
+let sizeFixAt = 0;          // 上次纠正尺寸的时间（节流用）
+let sizeMiss = 0;           // 纠了几次还是不对
+
+/* 尺寸基准：不是我们算出来的 want，而是「系统实际接受下来的那个尺寸」。
+   两个理由，都是被 125% / 150% 缩放逼出来的：
+     a) 243 DIP 在 1.25 缩放下会被系统取整成 244。如果死咬 want=243，
+        就变成 setBounds → resize → 再 setBounds 的每帧循环（0.3.30 自己埋的雷）。
+     b) 反过来，如果给 4px 容差，那「每次拖动被外部吃掉 1~3px」就全被当成取整误差放过去，
+        拖七八次累计掉十几像素 —— 用户说的「越拖越矮、可碰范围越来越小、最后没高度」。
+   所以：读回来的值和上一次一样、且连续两次都没变，才把它立成基准；之后按 **0 容差**比对。
+   既不会抖（基准本来就是系统给的数），也不会漏（差 1px 也纠）。
+   基准只在换尺寸档时才重新确立，别的情况下永不改判 —— 改判等于跟着漂移走。 */
+let sizeBase = null;
+let sizeSeen = null;        // 上一次读到的尺寸（确认稳定用）
+
+function resetSizeBase() { sizeBase = null; sizeSeen = null; sizeMiss = 0; }
 
 function enforceGeometry(reason) {
   if (!win || win.isDestroyed() || geoHold > Date.now()) return;
   const g = win.getBounds();
   const want = windowSize(SIZES[sizeKeyNow] || SIZES.m);
-  const b = bounds(want);
+  const b = bounds();
 
   /* 第一步只夹位置，用 setPosition —— 绝不带上宽高。
      setBounds 会触发窗口自己的 resize 事件，而 resize 又会把这里叫起来；
-     万一系统回给我们的尺寸和要的差一两像素（125% / 150% 缩放除不尽时很常见），
-     就成了「改尺寸 → resize → 再改尺寸」的每帧循环，窗口一直在抖。
      位置不合法就挪回去，这一步不会改尺寸，也就不会引发那条回路。 */
   const x = Math.max(b.x, Math.min(g.x, b.maxX));
   const y = Math.max(b.y, Math.min(g.y, b.maxY - PHYS.FLOOR_MARGIN));
@@ -277,21 +288,53 @@ function enforceGeometry(reason) {
     logGeo(reason, `位置 ${g.x},${g.y} → ${x},${y}`);
   }
 
-  /* 第二步才是尺寸，而且门槛故意定得高：
-     · 拖动中 / 物理飞行中一律不管（那会儿窗口一直在动，量不准）
-     · 差 4px 以内算正常（DIP 换物理像素的取整误差）
-     · 连续 3 次（约 1.2 秒）都不对才动手，动完还不认就彻底放弃 */
-  if (sizeGiveUp || dragOffset || phys) return;
-  if (Math.abs(g.width - want.width) <= 4 && Math.abs(g.height - want.height) <= 4) {
-    sizeBad = 0;
+  /* 第二步是尺寸。飞行中不纠（窗口每帧都在动，setBounds 会和 setPosition 抢）；
+     拖动中要纠 —— 0.3.31 之前「拖动中不管」正是累积的温床：
+     每拖一次被外部吃掉一两像素没人管，七八次下来就成了「越拖越矮」。 */
+  if (phys) return;
+
+  if (!sizeBase) {
+    if (!sizeSeen || sizeSeen.width !== g.width || sizeSeen.height !== g.height) {
+      sizeSeen = { width: g.width, height: g.height };
+      return;                                  // 再读一次确认稳定
+    }
+    sizeBase = { width: g.width, height: g.height };
+    sizeMiss = 0;
+    logGeo(reason, `基准尺寸 ${g.width}x${g.height}（计算值 ${want.width}x${want.height}）`);
     return;
   }
-  if (++sizeBad < 3) return;
-  sizeBad = 0;
-  if (Date.now() - sizeFixAt < 1500) { sizeGiveUp = true; logGeo(reason, "尺寸纠正无效，本次运行不再纠正"); return; }
+
+  if (g.width === sizeBase.width && g.height === sizeBase.height) { sizeMiss = 0; return; }
+  /* 节流：400ms 最多纠一次。系统若真的不听劝，宁可放着也别打成一帧一帧的抖动 */
+  if (Date.now() - sizeFixAt < 400) return;
   sizeFixAt = Date.now();
-  win.setBounds({ x, y, width: want.width, height: want.height });
-  logGeo(reason, `尺寸 ${g.width}x${g.height} → ${want.width}x${want.height}`);
+  sizeMiss++;
+  /* 以「底边」为基准补回来：高度被吃掉的应该从顶上补，宠物脚底不动，
+     看起来是「长回原来的样子」，而不是整只往上跳一下。 */
+  const y2 = Math.max(b.y, Math.min((g.y + g.height) - sizeBase.height, b.maxY - PHYS.FLOOR_MARGIN));
+  win.setBounds({ x, y: y2, width: sizeBase.width, height: sizeBase.height });
+  logGeo(reason, `尺寸 ${g.width}x${g.height} → ${sizeBase.width}x${sizeBase.height}（第 ${sizeMiss} 次）`);
+}
+
+/* 拖动中的尺寸守护。
+   0.3.31 之前只在「不拖的时候」对账，而掉高度恰恰发生在拖动那几秒里 ——
+   每拖一次被吃掉一两像素，没人管，七八次就成「越拖越没高度」。
+   这里门槛 2px：差 1px 是 DPI 取整，放过（不然会和系统抢成一帧一帧的抖）；
+   攒到 2px 就当场补回来，于是整场拖动最多偏 1px，永远回不到「没高度」。 */
+let dragSizeAt = 0;
+function checkSizeWhileDrag() {
+  if (!win || win.isDestroyed() || !sizeBase) return;
+  if (Date.now() - dragSizeAt < 120) return;
+  dragSizeAt = Date.now();
+  const g = win.getBounds();
+  if (Math.abs(g.width - sizeBase.width) < 2 && Math.abs(g.height - sizeBase.height) < 2) return;
+  win.setBounds({
+    x: g.x,
+    y: (g.y + g.height) - sizeBase.height,
+    width: sizeBase.width,
+    height: sizeBase.height,
+  });
+  logGeo("drag", `拖动中尺寸 ${g.width}x${g.height} → ${sizeBase.width}x${sizeBase.height}`);
 }
 
 function logGeo(reason, msg) {
@@ -350,6 +393,9 @@ function stopPhysLoop() {
     win.webContents.send("pet:physics", { sx: 1, sy: 1 });
   }
   phys = null;
+  /* 落定了才量得准：这时候对一次账，把「被外部改矮的窗口」拉回基准尺寸。
+     拖动中/飞行中量出来的尺寸不算数，所以只能等这一下。 */
+  setTimeout(() => { if (!phys && !dragOffset) enforceGeometry("settle"); }, 220);
 }
 
 function stepPhysics(body) {
@@ -592,6 +638,7 @@ function createWindow() {
 
   win.once("ready-to-show", () => {
     win.showInactive();
+    if (process.env.PET_STRESS) setTimeout(dragStress, 1800);   // 临时：本地压测用
     // 全局鼠标位置：瞳孔要跟着鼠标转，但窗口只有一小块，得由主进程喂坐标
     clearInterval(cursorTimer);
     cursorTimer = setInterval(() => {
@@ -878,6 +925,7 @@ function applySize(key) {
   stopPhysLoop();
   sizeKeyNow = key;                 // bounds() 靠它算左右留白，先换再算
   geoHold = Date.now() + 400;       // 自己在摆位置，自检这一会儿别插手
+  resetSizeBase();                  // 换了档位，基准尺寸要重新确立
   const { width, height } = windowSize(SIZES[key]);
   const b = win.getBounds();
   const cx = b.x + b.width / 2;
@@ -1623,11 +1671,87 @@ ipcMain.on("tray:act", (_e, msg) => {
     case "settings.weather": openSettings({ only: "weather" }); return;
     case "update": openUpdateWin({ check: true }); return;
     case "diag": showDiag(); return;
+    case "dragtest": dragStress(); return;
     case "quit": quitting = true; app.quit(); return;
     default: break;
   }
   pushTrayState();
 });
+
+/* ---------- 拖动压测：把「往上拖 12 次」这个动作在进程内重放一遍 ----------
+   用户报的现象是「往上拖七八次以后慢慢没高度」，靠人手一次一次点很难对账，
+   所以做成一条菜单：程序自己按真实路径跑 12 轮「拖到顶 → 松手 → 落回地面」，
+   每轮记下窗口宽高/位置/基准尺寸，最后写到桌面 bubu-dragtest.txt。
+   如果窗口真的在掉高度，这份表里第 N 轮的数字会明显小于第 1 轮。 */
+let stressRunning = false;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function dragStress() {
+  if (!win || win.isDestroyed() || stressRunning) return;
+  stressRunning = true;
+  const log = [];
+  const rec = (tag) => {
+    if (!win || win.isDestroyed()) return;
+    const g = win.getBounds();
+    const base = sizeBase ? `${sizeBase.width}x${sizeBase.height}` : "null";
+    const want = windowSize(SIZES[sizeKeyNow] || SIZES.m);
+    log.push(`${String(tag).padEnd(9)} 窗口 ${String(g.width + "x" + g.height).padEnd(9)}`
+      + ` @${g.x},${g.y}\t基准 ${String(base).padEnd(9)} 应为 ${want.width}x${want.height}`);
+  };
+  try {
+    stopPhysLoop();
+    dragOffset = null;
+    await sleep(260);
+    rec("起点");
+    const b0 = bounds();
+    for (let i = 1; i <= 12; i++) {
+      /* 按真实拖动路径走：dragOffset 有值 = 「握着」，这段自检不纠尺寸；
+         每帧 40px、16ms 一帧，和 60Hz 轮询一致。 */
+      dragOffset = { x: 0, y: 0 };
+      let y = win.getPosition()[1];
+      let guard = 0;
+      while (y > b0.y && guard++ < 200) {
+        y = Math.max(b0.y, y - 40);
+        safePos(win.getPosition()[0], y, false);
+        await sleep(16);
+      }
+      rec(`拖到顶#${i}`);
+      await sleep(80);
+      dragOffset = null;
+      launchPhysics(0, 0);              // 松手 → 重力落地 → 落定后 settle 对账
+      await sleep(1200);
+      rec(`落地#${i}`);
+      await sleep(150);
+    }
+    rec("结束");
+  } catch (e) {
+    log.push(`压测中断：${e && e.message}`);
+  }
+  stressRunning = false;
+  try {
+    const want = windowSize(SIZES[sizeKeyNow] || SIZES.m);
+    const tail = (() => {
+      try {
+        return fs.readFileSync(path.join(app.getPath("userData"), "drag.log"), "utf8")
+          .trim().split("\n").slice(-25);
+      } catch { return ["(没有 drag.log)"]; }
+    })();
+    const out = path.join(app.getPath("desktop"), "bubu-dragtest.txt");
+    fs.writeFileSync(out, "\uFEFF" + [
+      `我的卜卜 ${appVersion()}   拖动压测（12 轮：拖到顶 → 松手 → 落地）`,
+      `时间 ${new Date().toLocaleString()}   平台 ${process.platform}   尺寸档 ${sizeKeyNow}`,
+      `应为 ${want.width}x${want.height}   FLOOR_MARGIN=${PHYS.FLOOR_MARGIN}`,
+      "",
+      ...log,
+      "",
+      "---- drag.log 尾部（几何自检记录在这里）----",
+      ...tail,
+    ].join("\r\n"), "utf8");
+    shell.openPath(out);
+  } catch (e) {
+    console.warn("[dragtest] 写不出来", e && e.message);
+  }
+}
 
 function buildTray() {
   tray = new Tray(trayIcon());
@@ -1742,6 +1866,7 @@ function dragTick(cIn) {
   const { nx, ny } = dragTarget(c);
   safePos(nx, ny, false);
   setShift(ny - Math.round(c.y - dragOffset.y));
+  checkSizeWhileDrag();
 }
 
 function startDragPoll() {
@@ -1768,6 +1893,7 @@ ipcMain.on("pet:drag-start", (_e, pt) => {
     setShift(0);
   }
   enforceGeometry("drag-start");
+  dragSizeAt = 0;             // 每次重新抓都归零，进拖动就先量一次
   const [wx] = win.getPosition();
   dragOffset = { x: c.x - wx, y: c.y - virtualY() };
   lastDragPoint = { x: c.x, y: c.y, t: Date.now() };
@@ -1835,7 +1961,7 @@ function stickTo(side) {
     const f = Math.min(1, (Date.now() - start) / dur);
     const ease = 1 - Math.pow(1 - f, 1.7);
     safePos(Math.round(fx + (tx - fx) * ease), fy, false);
-    if (f >= 1) { clearInterval(t); savePos(); }
+    if (f >= 1) { clearInterval(t); savePos(); setTimeout(() => enforceGeometry("stick-settle"), 200); }
   }, 1000 / 60);
 }
 
