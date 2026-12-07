@@ -15,6 +15,7 @@ const beats = require("./beats");
 const cache = require("./cache");
 const update = require("./update");
 const install = require("./install");
+const installWin = require("./install-win");
 const ta = require("./analytics");
 
 const appVersion = () => { try { return app.getVersion(); } catch { return "0.0.0"; } };
@@ -31,6 +32,7 @@ const REMINDERS = {
 const EVERY = { water: 45 * 60_000, move: 60 * 60_000, toilet: 90 * 60_000 };
 
 const isMac = process.platform === "darwin";
+const isWin = process.platform === "win32";
 const SMOKE = !!process.env.PET_SMOKE;
 
 let win = null;
@@ -838,7 +840,9 @@ function startCacheGuard() {
 
    装的部分交给 install.js：挂载 dmg → ditto 到 /Applications → 覆盖 → 重启。 */
 // PET_UPDATE_URL 只是给自测用（指向本地 http 服务喂假清单），平时不用管
-const UPDATE_URL = process.env.PET_UPDATE_URL || "https://gitee.com/boblv/bubu-pet/raw/master/pc-mac-update.json";
+// 两个平台各一份清单：包格式完全不同（dmg / nsis exe），混在一起会互相抢版本号
+const UPDATE_URL = process.env.PET_UPDATE_URL ||
+  `https://gitee.com/boblv/bubu-pet/raw/master/${isWin ? "pc-win-update.json" : "pc-mac-update.json"}`;
 const UPDATE_EVERY = 24 * 60 * 60_000;      // 每天看一次
 const UPDATE_FIRST_DELAY = 45_000;          // 启动后 45 秒再看，让首帧和天气先跑
 const UPDATE_H = 430;                       // 更新窗口初始高度，页面量完内容会自己调
@@ -1050,44 +1054,57 @@ async function downloadUpdate() {
       parts.push(file);
     }
 
-    const dmg = path.join(app.getPath("downloads"), `我的卜卜-${v}-Mac-arm64.dmg`);
+    const pkgName = isWin ? `BubuPet-${v}-win-x64-setup.exe` : `我的卜卜-${v}-Mac-arm64.dmg`;
+    const pkg = path.join(app.getPath("downloads"), pkgName);
     pushUpdate({ phase: "verifying", pct: 99 });
-    const joined = await update.joinParts(parts, dmg);
+    const joined = await update.joinParts(parts, pkg);
     if (updateInfo.sha256) {
-      const got = await update.sha256File(dmg);
+      const got = await update.sha256File(pkg);
       if (got !== updateInfo.sha256) throw new Error("校验没通过，包可能没下全");
     }
     tray?.setToolTip("我的卜卜");
 
     ta.track("update_download", { version: v, ok: true });
     pushUpdate({ phase: "installing" });
-    // PET_INSTALL_DRY=1 只挂载看一眼包结构，不动 /Applications（自测用）
-    const r = await install.installFromDmg(dmg, { dry: process.env.PET_INSTALL_DRY === "1" });
+    // PET_INSTALL_DRY=1 只走一遍流程不真装（自测用）
+    const dry = process.env.PET_INSTALL_DRY === "1";
+    const r = isWin
+      ? await installWin.installSilently(pkg, { dry })
+      : await install.installFromDmg(pkg, { dry });
     console.log(`[update] 安装结果：${r.method} ${r.ok ? "成功" : r.error}`);
     ta.track("update_install", { version: v, ok: !!r.ok, method: String(r.method || ""), error: String(r.error || "").slice(0, 120) });
 
     if (r.ok && r.method === "dry") {
-      pushUpdate({ phase: "done" });          // 自测：拷到这一步就算跑通
+      pushUpdate({ phase: "done" });          // 自测：走到这一步就算跑通
     } else if (r.ok && r.method === "auto") {
       writeState({ updateSeen: v });
+      if (isWin) {
+        // Windows：安装器已经带起来了，它会把进程关掉再装，装完由那条 cmd 重新拉起
+        pushUpdate({ phase: "done" });
+        console.log(`[update] 已交给安装器：${pkg}`);
+        setTimeout(() => { quitting = true; app.quit(); }, 700);
+        return;
+      }
       // 装完了就把安装包删掉：126MB 躺在「下载」里纯属占地方，攒几版就是几百兆。
       // 删的是我们自己刚下载的那个文件，用户原有的东西一个都不碰。
-      const cleaned = removeInstaller(dmg);
+      const cleaned = removeInstaller(pkg);
       pushUpdate({ phase: "done", cleaned });
-      console.log(`[update] 安装包${cleaned ? "已删除" : "删不掉，留在原处"}：${dmg}`);
+      console.log(`[update] 安装包${cleaned ? "已删除" : "删不掉，留在原处"}：${pkg}`);
       const target = r.target || "/Applications/我的卜卜.app";
       setTimeout(() => restartInto(target), 1100);
     } else {
-      // 装不进去就退回手动：打开 dmg，让用户自己拖，别把人卡死在失败页。
-      // 这条路径必须留着包，拖完用户自己清理。
+      // 装不进去就退回手动：把包装好打开，让用户自己装，别把人卡死在失败页。
+      // 这条路径必须留着包，用户自己清理。
       pushUpdate({
         phase: "error",
-        error: `${r.error || "装不进去"}。安装包已经帮你打开，把「卜卜」拖进「应用程序」也一样`,
+        error: isWin
+          ? `${r.error || "装不进去"}。安装包已经打开，双击按提示下一步就行`
+          : `${r.error || "装不进去"}。安装包已经帮你打开，把「卜卜」拖进「应用程序」也一样`,
       });
-      await shell.openPath(dmg);
-      shell.showItemInFolder(dmg);
+      await shell.openPath(pkg);
+      shell.showItemInFolder(pkg);
     }
-    console.log(`[update] 下载完成 ${dmg} ${cache.fmt(joined.bytes)}`);
+    console.log(`[update] 下载完成 ${pkg} ${cache.fmt(joined.bytes)}`);
   } catch (e) {
     tray?.setToolTip("我的卜卜");
     console.warn("[update] 下载失败", e && e.message);
@@ -1268,7 +1285,8 @@ function pushTrayState() {
   }
 }
 
-/** 贴在托盘图标正下方；屏幕边缘会翻到上面/左右夹住，不让它跑出可视区 */
+/** 贴着托盘图标弹：下方放得下就往下，放不下翻到上面（Windows 任务栏常在底部），
+    两边都不够才夹在可视区里，不让它跑出屏幕 */
 function placeTrayMenu() {
   if (!tray || !trayMenuWin || trayMenuWin.isDestroyed()) return;
   const tb = tray.getBounds();
@@ -1276,8 +1294,14 @@ function placeTrayMenu() {
   const [w, h] = trayMenuWin.getSize();
   let x = Math.round(tb.x + tb.width / 2 - w / 2);
   x = Math.max(wa.x + 4, Math.min(x, wa.x + wa.width - w - 4));
-  let y = Math.round(tb.y + tb.height + 2);
-  if (y + h > wa.y + wa.height - 4) y = Math.max(wa.y + 4, wa.y + wa.height - 4 - h);
+
+  const below = wa.y + wa.height - (tb.y + tb.height);
+  const above = tb.y - wa.y;
+  let y;
+  if (below >= h + 6) y = Math.round(tb.y + tb.height + 2);
+  else if (above >= h + 6) y = Math.round(tb.y - h - 2);
+  else y = Math.max(wa.y + 4, wa.y + wa.height - 4 - h);
+
   trayMenuWin.setBounds({ x, y, width: w, height: h });
 }
 
@@ -1426,8 +1450,10 @@ function buildTray() {
     tray.on("click", () => openTrayMenu());
     tray.on("right-click", () => openTrayMenu());
   } else {
-    tray.setContextMenu(trayMenu());
-    tray.on("click", () => toggleVisible());
+    // Windows 也用同一块自绘面板：原生菜单里塞不下「有新版本」红点/缓存占用这些
+    tray.on("click", () => openTrayMenu());
+    tray.on("right-click", () => openTrayMenu());
+    tray.on("double-click", () => toggleVisible());
   }
 }
 
@@ -1699,6 +1725,8 @@ function keepAccessory() {
 app.whenReady().then(() => {
   keepAccessory();
   app.on("did-become-active", goAccessory);   // 每次被激活再压一次，防后来被改回去
+  // Windows 会带一条默认菜单栏（File / Edit …），点 Alt 就冒出来，跟桌宠不搭
+  if (isWin) Menu.setApplicationMenu(null);
   refreshCacheSize();          // 实测一遍走盘 1ms 都不到，先量好再建托盘，菜单里数字才是真的
     /* 使用统计先起：appId 没填（electron/ta-config.json）就整个模块静默，
        后面所有 ta.track 都是空调用，不产生任何网络请求。 */
