@@ -57,6 +57,15 @@
     font-size: 11px; color: #9c7b4d; line-height: 1.4;
   }
 
+  /* 有新版本：整行淡红底 + 红字 + 图标位一颗红点，扫一眼就能看到 */
+  .row.new { background: #fff1ef; }
+  .row.new:hover { background: #ffe4e1; }
+  .row.new .txt { color: #d0342c; font-weight: 600; }
+  .dot {
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    background: #e5322b; box-shadow: 0 0 0 2px rgba(229, 50, 43, .16);
+  }
+
   /* 退出单独一点：接近系统菜单里那一项的份量，但不用红色吓人 */
   .row.danger .txt { color: #9c6b3a; }
 </style>
@@ -73,6 +82,7 @@
   let st = {
     size: "m", reminders: [], soundOn: true, autostart: false,
     visible: true, cache: "清理缓存", update: "检查更新…",
+    hasUpdate: false, updateVersion: "",
     every: { water: 45, move: 60, toilet: 90 }, nextAt: null,
   };
   let open = "";                       // 当前展开的分组："" / "size" / "remind"
@@ -149,7 +159,12 @@
     h += row({ act: "toggle", ico: st.visible ? "👀" : "🙈", label: st.visible ? "收起卜卜" : "叫出卜卜" });
     h += `<div class="row" data-act="autostart"><span class="tick wide${st.autostart ? "" : " off"}">✓</span><span class="txt">开机自启</span></div>`;
     h += row({ act: "cache", label: st.cache });
-    h += row({ act: "update", label: st.update });
+    h += st.hasUpdate
+      ? `<div class="row new" data-act="update">
+           <span class="ico"><span class="dot"></span></span>
+           <span class="txt">有新版本 ${esc(st.updateVersion)} · 点这里更新</span>
+         </div>`
+      : row({ act: "update", ico: "↻", label: st.update });
     h += `<div class="hr"></div>`;
     h += row({ act: "quit", cls: "danger", label: "退出" });
 

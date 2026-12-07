@@ -425,7 +425,7 @@
     pet.classList.add("dragging");
     pet.setPointerCapture(e.pointerId);
     if (inApp) desk.dragStart();
-    // 长按 0.8 秒 → 打开设置页（和手机上「长按卜卜回设置」一致）
+    // 长按 0.8 秒 → 打开状态栏那份列表（PC 上不再有单独一页设置界面）
     clearTimeout(pressTimer);
     pressTimer = setTimeout(() => {
       if (dragging && !moved) {
@@ -436,7 +436,7 @@
           dragging = false;
           pet.classList.remove("dragging");
           desk.dragEnd();
-          desk.openSettings();
+          desk.openMenu();
         }
       }
     }, 800);

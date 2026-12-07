@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld("petDesktop", {
   dragEnd: () => ipcRenderer.send("pet:drag-end"),
   setIgnore: (v) => ipcRenderer.send("pet:ignore", v),
   resize: (petWidth) => ipcRenderer.send("pet:size-changed", petWidth),
-  openSettings: () => ipcRenderer.send("settings:open"),
+  openMenu: () => ipcRenderer.send("pet:open-menu"),
   onCommand: (cb) => ipcRenderer.on("pet:command", (_e, cmd) => cb(cmd)),
   onCursor: (cb) => ipcRenderer.on("pet:cursor", (_e, p) => cb(p)),
   onPhysics: (cb) => ipcRenderer.on("pet:physics", (_e, s) => cb(s)),

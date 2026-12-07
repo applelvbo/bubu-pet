@@ -1032,10 +1032,44 @@ function startUpdateCheck() {
 }
 
 /* ---------- 托盘 ---------- */
-function trayIcon() {
+/* 有新版时在图标右上角点一颗红点。菜单栏图标本身是彩色的胡萝卜，
+   红点直接糊上去会跟橙色混在一起，所以先描一圈白边再画红点，小尺寸也认得出来。
+   位图按 2x 生成（scaleFactor 2），Retina 上不糊。 */
+function withBadge(img, logical) {
+  const k = 2;
+  const size = logical * k;
+  const bmp = img.toBitmap();
+  if (bmp.length !== size * size * 4) return null;
+
+  const disc = (cx, cy, r, [b, g, rr]) => {
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+        if (d > r + 0.5) continue;
+        const a = Math.min(1, Math.max(0, r + 0.5 - d));   // 边缘一像素羽化
+        const i = (y * size + x) * 4;
+        bmp[i] = Math.round(bmp[i] * (1 - a) + b * a);
+        bmp[i + 1] = Math.round(bmp[i + 1] * (1 - a) + g * a);
+        bmp[i + 2] = Math.round(bmp[i + 2] * (1 - a) + rr * a);
+        bmp[i + 3] = Math.max(bmp[i + 3], Math.round(255 * a));
+      }
+    }
+  };
+  const cx = size - size * 0.23, cy = size * 0.23, r = size * 0.155;
+  disc(cx, cy, r + 2.2, [0xff, 0xff, 0xff]);        // 白边，跟橙色拉开距离
+  disc(cx, cy, r, [0x3c, 0x3c, 0xe8]);              // 红点（buffer 是 BGRA）
+
+  return nativeImage.createFromBitmap(bmp, { width: size, height: size, scaleFactor: k });
+}
+
+function trayIcon(badge) {
   const p = path.join(__dirname, "..", "assets", "tray-32.png");
-  const img = nativeImage.createFromPath(p);
-  return isMac ? img.resize({ width: 18, height: 18 }) : img.resize({ width: 16, height: 16 });
+  const base = nativeImage.createFromPath(p);
+  const logical = isMac ? 18 : 16;
+  if (!badge) return base.resize({ width: logical, height: logical });
+  const hi = base.resize({ width: logical * 2, height: logical * 2 });
+  const out = withBadge(hi, logical) || base.resize({ width: logical, height: logical });
+  return out;
 }
 
 function trayMenu() {
@@ -1146,6 +1180,8 @@ function trayState() {
     visible: !!(win && !win.isDestroyed() && win.isVisible()),
     cache: cacheLabel(),
     update: updateInfo ? `有新版本 ${updateInfo.version}` : "检查更新…",
+    hasUpdate: !!updateInfo,
+    updateVersion: updateInfo ? updateInfo.version : "",
   };
 }
 
@@ -1221,7 +1257,13 @@ function closeTrayMenu() {
 }
 
 /** 状态变了刷一次：mac 上面板开着就推状态，Windows/Linux 上重建原生菜单 */
+let trayBadged = null;          // 上次画的是「有红点」还是「没红点」，变了才重建图标
 function refreshTrayMenus() {
+  const badge = !!updateInfo;
+  if (tray && badge !== trayBadged) {
+    trayBadged = badge;
+    tray.setImage(trayIcon(badge));
+  }
   if (!isMac) tray?.setContextMenu(trayMenu());
   pushTrayState();
 }
@@ -1439,6 +1481,8 @@ ipcMain.on("pet:size-changed", (_e, petW) => {
 
 /* ---------- 设置页 IPC ---------- */
 ipcMain.on("settings:open", () => openSettings());
+// 长按卜卜 = 打开状态栏那份列表（PC 上不再有单独的一页设置界面）
+ipcMain.on("pet:open-menu", () => openTrayMenu());
 ipcMain.on("settings:close", () => { if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close(); });
 
 ipcMain.handle("settings:get-state", () => statePayload());
