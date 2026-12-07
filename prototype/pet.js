@@ -472,13 +472,11 @@
   }
 
   let userMoved = false;
-  let recapture = 0;          // 拖动中重新抓指针的次数（防死循环）
 
   pet.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     dragging = true;
     moved = false;
-    recapture = 0;
     longPressed = false;
     startX = e.clientX;
     startY = e.clientY;
@@ -487,8 +485,7 @@
     originY = r.top;
     pet.classList.add("dragging");
     pet.setPointerCapture(e.pointerId);
-    // 顺手把抓起来那一刻的屏幕坐标带过去：主进程不必再隔一次 IPC 去问光标在哪
-    if (inApp) desk.dragStart({ x: e.screenX, y: e.screenY });
+    if (inApp) desk.dragStart();
     // 长按 0.8 秒 → 打开状态栏那份列表（PC 上不再有单独一页设置界面）
     clearTimeout(pressTimer);
     pressTimer = setTimeout(() => {
@@ -508,64 +505,29 @@
 
   pet.addEventListener("pointermove", (e) => {
     if (!dragging) return;
-    /* 兜底：松手那一下偶尔会丢（窗口正跟着光标跑的时候，系统可能把 up 判给了桌面），
-       up 一丢 dragging 就永远是 true，之后鼠标一动卜卜就跟着跑 —— 能一路跑到屏幕外面去。
-       现代浏览器每次 move 都带 buttons 位掩码，这里看到「没按键了却还在动」就直接收尾。 */
-    if (e.buttons === 0) { finishDrag(); return; }
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
     if (!moved && Math.hypot(dx, dy) > 4) { moved = true; clearTimeout(pressTimer); }
     if (!moved) return;
-    if (inApp) desk.dragMove({ x: e.screenX, y: e.screenY });
+    if (inApp) desk.dragMove();
     else setPos(originX + dx, originY + dy);
   });
 
   pet.addEventListener("pointercancel", () => clearTimeout(pressTimer));
 
-  /* 收尾统一走这里：正常松手、拖到窗口外松手、窗口失焦、指针捕获丢失都调它。
-     Windows 上窗口跟着光标跑的时候，浏览器可能先把鼠标判成「离开文档」→ 主进程开了
-     点击穿透，pointerup 就永远收不到了，宠物会卡在半空中不上不下。 */
-  function finishDrag() {
-    if (!dragging) return false;
-    const wasMoved = moved;
-    dragging = false;
-    moved = false;
-    clearTimeout(pressTimer);
-    pet.classList.remove("dragging");
-    if (inApp) desk.dragEnd();     // 桌面版窗口位置由主进程管，渲染层不用记 userMoved
-    else if (wasMoved) userMoved = true;
-    return wasMoved;
-  }
-
   pet.addEventListener("pointerup", (e) => {
     if (!dragging) return;
-    const wasMoved = moved;
-    const wasLong = longPressed;
-    finishDrag();
-    if (wasMoved || wasLong) return;
+    dragging = false;
+    clearTimeout(pressTimer);
+    pet.classList.remove("dragging");
+    if (moved) {
+      if (inApp) desk.dragEnd();   // 桌面版窗口位置由主进程管，渲染层不用记 userMoved
+      else userMoved = true;
+      return;
+    }
+    if (longPressed) return;
     onClick(e);
   });
-
-  // 兜底三件套：指针在别的元素上松开、捕获丢了、窗口被抢焦点
-  document.addEventListener("pointerup", () => { if (dragging) finishDrag(); });
-  // 同上：捕获丢了以后 move 可能只到 document，一并兜住（顺便继续喂拖动）
-  document.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    if (e.buttons === 0) { finishDrag(); return; }
-    if (moved && inApp) desk.dragMove();
-  });
-  /* 捕获丢了 ≠ 松手。Windows 上窗口跟着光标移动会触发 WM_CAPTURECHANGED，Chromium
-     顺手就把指针捕获放掉，这里以前当「松手」收尾 —— 于是拖到一半卜卜忽然掉下去
-     （高度一变低、能抓的范围也跟着往下挪），用户看到的就是「拖着拖着它自己沉下去了」。
-     现在捕获丢了就重新抓回来，真松手交给 pointerup / buttons=0 判。 */
-  pet.addEventListener("lostpointercapture", (e) => {
-    if (!dragging) return;
-    if (recapture < 6) {
-      recapture++;
-      try { pet.setPointerCapture(e.pointerId); return; } catch { /* 抓不回来就靠窗口级监听 */ }
-    }
-  });
-  window.addEventListener("blur", () => { if (dragging) finishDrag(); });
 
   function onClick(e) {
     const now = Date.now();
@@ -666,20 +628,13 @@
   if (inApp) {
     let over = null;
     window.addEventListener("mousemove", (e) => {
-      // 拖动中一律不开穿透：窗口跟着光标跑的时候会有一两帧「光标在窗外」，
-      // 这时开穿透等于把 pointerup 扔掉，宠物就卡在半空了
-      if (dragging) return;
       const el = document.elementFromPoint(e.clientX, e.clientY);
       const isOver = !!el && !!el.closest("#pet");
       if (isOver === over) return;
       over = isOver;
       desk.setIgnore(!isOver);
     });
-    document.addEventListener("mouseleave", () => {
-      if (dragging) return;
-      over = false;
-      desk.setIgnore(true);
-    });
+    document.addEventListener("mouseleave", () => { over = false; desk.setIgnore(true); });
     desk.setIgnore(true);
 
     desk.onCommand((cmd) => {

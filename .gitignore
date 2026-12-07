@@ -44,6 +44,3 @@ __pycache__/
 *.pyc
 .idea/
 *.iml
-
-# ---------- 交叉打包用的 Electron / NSIS（体积大，可重下） ----------
-.cache/

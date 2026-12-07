@@ -15,7 +15,6 @@ const beats = require("./beats");
 const cache = require("./cache");
 const update = require("./update");
 const install = require("./install");
-const installWin = require("./install-win");
 const ta = require("./analytics");
 
 const appVersion = () => { try { return app.getVersion(); } catch { return "0.0.0"; } };
@@ -32,14 +31,13 @@ const REMINDERS = {
 const EVERY = { water: 45 * 60_000, move: 60 * 60_000, toilet: 90 * 60_000 };
 
 const isMac = process.platform === "darwin";
-const isWin = process.platform === "win32";
 const SMOKE = !!process.env.PET_SMOKE;
 
 let win = null;
 let settingsWin = null;
 let tray = null;
 let lastWeather = null;   // 最近一次拿到的天气，设置页直接复用，不重复请求
-let dragOffset = null;        // 抓取点相对窗口左上角的偏移（拖动开始时算一次）
+let dragOffset = null;
 let cursorTimer = null;
 let remindTimer = null;
 let ignoring = null;
@@ -60,86 +58,6 @@ function logError(msg) {
     ta.track("error_log", { message: String(msg).split("\n")[0].slice(0, 300) });
   }
   if (process.env.PET_TRACE) console.log("ERR " + msg);
-}
-
-/* ---------- 更新日志 ----------
-   打包后的 Windows 版没有控制台，自动更新在用户机器上翻车时我们什么都看不到
-   （0.3.24 → 0.3.25 就是「提示装好了、人没回来、还是老版本」，全靠猜）。
-   下载、校验、起安装器、下次启动核版本，每一步都写进 userData/update.log，
-   出问题让用户把这个文件发过来就有据可查。攒过 64KB 就重开一份，不让它无限长。 */
-function logUpdate(line) {
-  try {
-    const p = path.join(app.getPath("userData"), "update.log");
-    try { if (fs.statSync(p).size > 64 * 1024) fs.unlinkSync(p); } catch { /* 没这个文件 */ }
-    fs.appendFileSync(p, `[${new Date().toISOString()}] ${line}\n`);
-  } catch { /* 写不进去不影响更新本身 */ }
-}
-
-/* 上次点了「下载并安装」后主进程是直接退出的，新版到底装上没有，只有这次启动才知道。
-   这里核一次版本号写进日志 —— 以后不用再靠肉眼判断「桌面是不是上个版本」。 */
-function checkPendingUpdate() {
-  const want = readState().pendingUpdate;
-  if (!want) return;
-  const now = appVersion();
-  logUpdate(want === now
-    ? `更新成功：${want}（${process.execPath}）`
-    : `更新没生效：期望 ${want}，实际 ${now}（${process.execPath}）`);
-  writeState({ pendingUpdate: "" });
-}
-
-/* ---------- 位置诊断 ----------
-   拖动/落地这类几何问题只有在真机上才复现得出来，靠猜改不出正确答案。
-   这里把「窗口在哪、屏幕可用区多大、缩放多少、内部位移多少」连同 drag.log 一起
-   写到桌面 bubu-diag.txt 顺手用记事本打开 —— 截图就能发过来，不用一层层找目录。 */
-function showDiag() {
-  try {
-    const d = screen.getPrimaryDisplay();
-    const [w, h] = win && !win.isDestroyed() ? win.getSize() : [0, 0];
-    const [wx, wy] = win && !win.isDestroyed() ? win.getPosition() : [0, 0];
-    const st = readState();
-    const lines = [
-      `我的卜卜 ${appVersion()}   ${process.platform} ${process.arch}`,
-      `electron ${process.versions.electron}   chrome ${process.versions.chrome}`,
-      "",
-      `显示器     ${d.size.width}x${d.size.height}   scale=${d.scaleFactor}`,
-      `workArea   ${d.workArea.x},${d.workArea.y}  ${d.workArea.width}x${d.workArea.height}`,
-      `窗口       ${wx},${wy}   ${w}x${h}`,
-      `尺寸档     ${sizeKeyNow}（画布宽 ${SIZES[sizeKeyNow]}）  BUBBLE_ROOM=${BUBBLE_ROOM}`,
-      `内部位移   shift=${viewShift}  maxShift=${maxShift()}  FLOOR_MARGIN=${PHYS.FLOOR_MARGIN}`,
-      `落地位     y 应为 ${d.workArea.y + d.workArea.height - h - PHYS.FLOOR_MARGIN}`,
-      `存档位置   ${st.x},${st.y}   size=${st.size}`,
-      "",
-      "---- drag.log（最近 40 行）----",
-    ];
-    try {
-      const p = path.join(app.getPath("userData"), "drag.log");
-      const tail = fs.readFileSync(p, "utf8").trim().split("\n").slice(-40);
-      lines.push(...tail);
-    } catch { lines.push("(还没有 drag.log)"); }
-    const out = path.join(app.getPath("desktop"), "bubu-diag.txt");
-    fs.writeFileSync(out, "\uFEFF" + lines.join("\r\n"), "utf8");
-    shell.openPath(out);
-  } catch (e) {
-    console.warn("[diag] 写不出来", e && e.message);
-  }
-}
-
-/* 拖动诊断：每次抓起/松手各记一行（窗口位置、窗口尺寸、workArea、shift、缩放比）。
-   Windows 上「越拖越矮 / 掉到屏幕下面」这类问题光看代码猜不出来，有这几行就能对账：
-   窗口尺寸有没有变、workArea 是多少、松手时到底停在哪。只在真拖的时候写。 */
-function logDrag(tag) {
-  if (!win || win.isDestroyed()) return;
-  try {
-    const p = path.join(app.getPath("userData"), "drag.log");
-    try { if (fs.statSync(p).size > 32 * 1024) fs.unlinkSync(p); } catch { /* 还没这个文件 */ }
-    const d = screen.getPrimaryDisplay();
-    const [w, h] = win.getSize();
-    const [wx, wy] = win.getPosition();
-    fs.appendFileSync(p,
-      `[${new Date().toISOString()}] ${tag} win=${wx},${wy} size=${w}x${h} `
-      + `wa=${d.workArea.x},${d.workArea.y},${d.workArea.width}x${d.workArea.height} `
-      + `scale=${d.scaleFactor} shift=${viewShift} size=${sizeKeyNow}\n`);
-  } catch { /* 日志写不进去不影响拖动 */ }
 }
 
 /* 兜底：还有没拦住的主进程异常时只记日志，不弹那个灰框打断使用 */
@@ -176,22 +94,13 @@ const PHYS = {
   AIR: 0.55,           // 横向空气阻力系数
   FRICTION: 7,         // 地面摩擦系数
   SNAP: 26,            // 贴边吸附像素
-  /* 底部偏移：负值=落地时窗口底探到 Dock 上沿下方，让身体更贴近 Dock（约半个缨子高度）。
-     mac 的 Dock 是半透明的，脚探进去一点更好看；Windows 的任务栏是不透明的，
-     workArea 报的底边和任务栏实际顶边还会差几像素（实测 125% 缩放下差了 28 个
-     物理像素），照搬 -15 的结果就是「脚被任务栏吃掉、看着掉到屏幕下面去了」。
-     所以 win 上反过来往上抬 10px，脚稳稳露在任务栏上面。*/
-  FLOOR_MARGIN: isWin ? 10 : -15,
+  FLOOR_MARGIN: -15,   // 底部偏移：负值=落地时窗口底探到 Dock 上沿下方，让身体更贴近 Dock（约半个缨子高度）
 };
 let phys = null;         // 运行中的物理体
 let physTimer = null;    // 逐帧循环句柄
 let lastDragPoint = null; // 拖动采样：{x,y,t}
 let dragVel = null;       // 拖动采样速度：{vx,vy}
 let viewShift = 0;        // 宠物在窗口里被顶上去多少 px（顶到菜单栏时 > 0）
-/* 当前尺寸档（s/m/l）。bounds() 每帧都要用它算左右留白，以前是每帧 readState() 读一次
-   pet-state.json —— 物理循环 60fps、拖动时每个 pointermove 都要走一次同步读盘，
-   Windows 上还叠了 Defender 扫描，拖动一卡一卡的「跳动」有一半是这么来的。 */
-let sizeKeyNow = "m";
 
 /* ---------- 窗口尺寸换算：宠物画布 300×420 ----------
    高度 = 画布高 + BUBBLE_ROOM（一块气泡空间，平时在上方；贴到天花板时翻到下方）。
@@ -213,32 +122,18 @@ function windowSize(petW) {
    macOS 上 workArea 底部就是 Dock 上沿，顶部是菜单栏下沿(y=30)。
    窗口已改小到≈宠物本体大小，所以窗口四边基本就是宠物本体四边，
    只需再补偿「宠物画布内部」的透明留白（素材 bbox 从画布 ~10% 处开始）。 */
-/* Windows 的屏幕顶边 10px 是「贴靠热区」：窗口顶一碰到 y=0，DWM 就把窗口
-   垂直拉满整屏（实测 264x243 被改成 268x816），宠物画布布局全乱 ——
-   这就是「往上拖七八次就没高度了」的真凶。窗口顶永远不进那条热区。 */
-const TOP_GUARD = isWin ? 10 : 0;
-
-function bounds(useSize) {
-  /* 用「窗口所在那块屏」的工作区，而不是主屏。
-     多显示器时主屏和当前屏分辨率/任务栏位置常常不一样，按主屏算出来的
-     maxY 会把窗口夹到另一块屏的坐标上 —— 用户看到的就是「掉到屏幕外面」。 */
-  const [gx, gy] = win && !win.isDestroyed() ? win.getPosition() : [0, 0];
-  const [gw, gh] = win && !win.isDestroyed() ? win.getSize() : [264, 300];
-  const disp = win && !win.isDestroyed()
-    ? screen.getDisplayNearestPoint({ x: gx + Math.round(gw / 2), y: gy + Math.round(gh / 2) })
-    : screen.getPrimaryDisplay();
-  const wa = disp.workArea;
-  // 尺寸可以覆盖：换尺寸的那一刻窗口还是旧尺寸，直接读 getSize() 会算错边界
-  const w = useSize ? useSize.width : gw;
-  const h = useSize ? useSize.height : gh;
-  const petW = SIZES[sizeKeyNow] || SIZES.m;        // 当前宠物画布宽
+function bounds() {
+  const wa = screen.getPrimaryDisplay().workArea;
+  const [w, h] = win ? win.getSize() : [264, 300];
+  const st = readState();
+  const petW = SIZES[st.size] || SIZES.m;          // 当前宠物画布宽
   const sidePad = Math.round((w - petW) / 2) + Math.round(petW * 0.107);  // 窗口左右留白 + 画布内透明边(32/300)
   /* 天花板 = 菜单栏下沿。窗口顶不能再往上探了：macOS 会把窗口钳在 workArea.y，
      y 设成负数只会被系统默默推回来。
      顶部就是硬边界，不做吸附、也不换布局：拖到哪停哪。 */
   return {
     x: wa.x - sidePad,                             // 左墙：窗口可越界，让宠物本体左缘贴屏幕左
-    y: wa.y + TOP_GUARD,                           // 天花板：Windows 上再留 10px 躲开贴靠热区
+    y: wa.y,                                       // 天花板：窗口顶 = 菜单栏下沿（硬钳制，无吸附）
     maxX: wa.x + wa.width - w + sidePad,           // 右墙：宠物本体右缘贴屏幕右
     maxY: wa.y + wa.height - h,                    // 地面 = Dock 上沿（再留 FLOOR_MARGIN）
     snap: PHYS.SNAP,
@@ -248,122 +143,6 @@ function bounds(useSize) {
 /* 顶部不做吸附：之前这里是「窗口贴到菜单栏就换布局（画布上移 89px + 气泡翻下）」，
    拖到顶会被磁吸过去，最后几像素还会整只往上一跳，手感像被吸住。
    现在一并拆掉 —— 窗口顶只是硬钳制在菜单栏下沿，松手在哪就停在哪。 */
-
-/* ---------- 几何自检：窗口尺寸/位置被谁改了都要拉回来 ----------
-   「拖着拖着卜卜自己变矮、能点的范围越来越小、最后掉到屏幕外面」这类现象只有一种可能：
-   窗口的尺寸或位置被外部改掉了（Windows 的 DWM 重建、跨屏 DPI 切换、任务栏 auto-hide
-   让 workArea 变化、别的 shell 扩展强行 SetWindowPos……）。我们的代码自己不会在拖动里
-   改尺寸，所以与其猜是谁改的，不如每 400ms 对一次账，并监听窗口自己的 resize：
-     · 尺寸不是当前档位该有的 → 恢复（以底边为基准，宠物不会跳）
-     · 位置跑出 [左墙, 右墙] × [天花板, 地面] → 夹回来
-   拉回时写一行 drag.log，下回再有怪现象能直接看出是谁在动。 */
-let geoTimer = null;
-let geoTick = 0;
-let geoHold = 0;            // applySize/createWindow 正在摆位置时别插手（它们自己会夹）
-let sizeFixAt = 0;          // 上次纠正尺寸的时间（节流用）
-let sizeMiss = 0;           // 纠了几次还是不对
-
-/* 尺寸基准：不是我们算出来的 want，而是「系统实际接受下来的那个尺寸」。
-   两个理由，都是被 125% / 150% 缩放逼出来的：
-     a) 243 DIP 在 1.25 缩放下会被系统取整成 244。如果死咬 want=243，
-        就变成 setBounds → resize → 再 setBounds 的每帧循环（0.3.30 自己埋的雷）。
-     b) 反过来，如果给 4px 容差，那「每次拖动被外部吃掉 1~3px」就全被当成取整误差放过去，
-        拖七八次累计掉十几像素 —— 用户说的「越拖越矮、可碰范围越来越小、最后没高度」。
-   所以：读回来的值和上一次一样、且连续两次都没变，才把它立成基准；之后按 **0 容差**比对。
-   既不会抖（基准本来就是系统给的数），也不会漏（差 1px 也纠）。
-   基准只在换尺寸档时才重新确立，别的情况下永不改判 —— 改判等于跟着漂移走。 */
-let sizeBase = null;
-let sizeSeen = null;        // 上一次读到的尺寸（确认稳定用）
-
-function resetSizeBase() { sizeBase = null; sizeSeen = null; sizeMiss = 0; }
-
-function enforceGeometry(reason) {
-  if (!win || win.isDestroyed() || geoHold > Date.now()) return;
-  const g = win.getBounds();
-  const want = windowSize(SIZES[sizeKeyNow] || SIZES.m);
-  const b = bounds();
-
-  /* 第一步只夹位置，用 setPosition —— 绝不带上宽高。
-     setBounds 会触发窗口自己的 resize 事件，而 resize 又会把这里叫起来；
-     位置不合法就挪回去，这一步不会改尺寸，也就不会引发那条回路。 */
-  const x = Math.max(b.x, Math.min(g.x, b.maxX));
-  const y = Math.max(b.y, Math.min(g.y, b.maxY - PHYS.FLOOR_MARGIN));
-  if (x !== g.x || y !== g.y) {
-    win.setPosition(x, y, false);
-    logGeo(reason, `位置 ${g.x},${g.y} → ${x},${y}`);
-  }
-
-  /* 贴靠复原：窗口顶一碰到屏幕最上沿，Windows 的 DWM 就把窗口垂直拉满整屏
-     （VM 实测 264x243 → 268x816）。处于贴靠状态时 setBounds 根本拉不回来，
-     必须先 restore。这是「往上拖七八次就没高度」的真正元凶。 */
-  if (Math.abs(g.height - want.height) > 40 || Math.abs(g.width - want.width) > 40) {
-    try { win.restore(); } catch { /* 非最大化窗口上也允许调，别抛 */ }
-    logGeo(reason, `贴靠复原 ${g.width}x${g.height} → ${want.width}x${want.height}`);
-    return;
-  }
-
-  /* 第二步是尺寸。飞行中不纠（窗口每帧都在动，setBounds 会和 setPosition 抢）；
-     拖动中要纠 —— 0.3.31 之前「拖动中不管」正是累积的温床：
-     每拖一次被外部吃掉一两像素没人管，七八次下来就成了「越拖越矮」。 */
-  if (phys) return;
-
-  if (!sizeBase) {
-    if (!sizeSeen || sizeSeen.width !== g.width || sizeSeen.height !== g.height) {
-      sizeSeen = { width: g.width, height: g.height };
-      return;                                  // 再读一次确认稳定
-    }
-    sizeBase = { width: g.width, height: g.height };
-    sizeMiss = 0;
-    logGeo(reason, `基准尺寸 ${g.width}x${g.height}（计算值 ${want.width}x${want.height}）`);
-    return;
-  }
-
-  if (g.width === sizeBase.width && g.height === sizeBase.height) { sizeMiss = 0; return; }
-  /* 节流：400ms 最多纠一次。系统若真的不听劝，宁可放着也别打成一帧一帧的抖动 */
-  if (Date.now() - sizeFixAt < 400) return;
-  sizeFixAt = Date.now();
-  sizeMiss++;
-  /* 以「底边」为基准补回来：高度被吃掉的应该从顶上补，宠物脚底不动，
-     看起来是「长回原来的样子」，而不是整只往上跳一下。 */
-  const y2 = Math.max(b.y, Math.min((g.y + g.height) - sizeBase.height, b.maxY - PHYS.FLOOR_MARGIN));
-  win.setBounds({ x, y: y2, width: sizeBase.width, height: sizeBase.height });
-  logGeo(reason, `尺寸 ${g.width}x${g.height} → ${sizeBase.width}x${sizeBase.height}（第 ${sizeMiss} 次）`);
-}
-
-/* 拖动中的尺寸守护。
-   0.3.31 之前只在「不拖的时候」对账，而掉高度恰恰发生在拖动那几秒里 ——
-   每拖一次被吃掉一两像素，没人管，七八次就成「越拖越没高度」。
-   这里门槛 2px：差 1px 是 DPI 取整，放过（不然会和系统抢成一帧一帧的抖）；
-   攒到 2px 就当场补回来，于是整场拖动最多偏 1px，永远回不到「没高度」。 */
-let dragSizeAt = 0;
-function checkSizeWhileDrag() {
-  if (!win || win.isDestroyed() || !sizeBase) return;
-  if (Date.now() - dragSizeAt < 120) return;
-  dragSizeAt = Date.now();
-  const g = win.getBounds();
-  const want = windowSize(SIZES[sizeKeyNow] || SIZES.m);
-  if (Math.abs(g.height - want.height) > 40 || Math.abs(g.width - want.width) > 40) {
-    try { win.restore(); } catch { /* 非最大化窗口上也允许调 */ }
-    logGeo("drag", `拖动中贴靠复原 ${g.width}x${g.height}`);
-    return;
-  }
-  if (Math.abs(g.width - sizeBase.width) < 2 && Math.abs(g.height - sizeBase.height) < 2) return;
-  win.setBounds({
-    x: g.x,
-    y: (g.y + g.height) - sizeBase.height,
-    width: sizeBase.width,
-    height: sizeBase.height,
-  });
-  logGeo("drag", `拖动中尺寸 ${g.width}x${g.height} → ${sizeBase.width}x${sizeBase.height}`);
-}
-
-function logGeo(reason, msg) {
-  try {
-    const p = path.join(app.getPath("userData"), "drag.log");
-    fs.appendFileSync(p, `[${new Date().toISOString()}] 几何自检(${reason}) ${msg}\n`);
-  } catch { /* 日志写不进去不影响 */ }
-}
-
 
 /* ---------- 物理体：松手后由主进程逐帧积分 ---------- */
 function launchPhysics(vx, vy) {
@@ -413,9 +192,6 @@ function stopPhysLoop() {
     win.webContents.send("pet:physics", { sx: 1, sy: 1 });
   }
   phys = null;
-  /* 落定了才量得准：这时候对一次账，把「被外部改矮的窗口」拉回基准尺寸。
-     拖动中/飞行中量出来的尺寸不算数，所以只能等这一下。 */
-  setTimeout(() => { if (!phys && !dragOffset) enforceGeometry("settle"); }, 220);
 }
 
 function stepPhysics(body) {
@@ -591,20 +367,14 @@ function createWindow() {
     ? new URLSearchParams(process.env.PET_SMOKE_QUERY).get("size")
     : null;
   const petW = SIZES[querySize] || SIZES[st.size] || SIZES.m;
-  sizeKeyNow = SIZES[querySize] ? querySize : (SIZES[st.size] ? st.size : "m");
   const { width, height } = windowSize(petW);
   const { workArea } = screen.getPrimaryDisplay();
-  const sidePad = Math.round((width - petW) / 2) + Math.round(petW * 0.107);
-  const rawX = Number.isFinite(st.x) ? st.x : workArea.x + workArea.width - width - 12;
-  // 左右也不许越过「宠物本体贴边」那条线：老 state 里的坐标可能是窗口越界存的
-  const x = Math.max(workArea.x - sidePad, Math.min(rawX, workArea.x + workArea.width - width + sidePad));
+  const x = Number.isFinite(st.x) ? st.x : workArea.x + workArea.width - width - 12;
   // 底部对齐 workArea 上沿（Mac 上就是 Dock 上沿）；存过位置的沿用存的，
   // 但要按「新窗口高度」再夹一次：BUBBLE_ROOM 加高后窗口上边长高 52px，
   // 老 state 里的 y 直接沿用会让窗口底边掉到 Dock 下面，宠物跟着沉下去半截。
-  // 上下都要夹：既不能高于天花板，也不能沉到屏幕下面（0.3.26 之前只夹了上界，
-  // 存坏一次的坐标会被一直沿用，重启也回不来）。
   const bottomY = workArea.y + workArea.height - height - PHYS.FLOOR_MARGIN;
-  const y = Math.max(workArea.y + TOP_GUARD, Math.min(Number.isFinite(st.y) ? st.y : bottomY, bottomY));
+  const y = Math.min(Number.isFinite(st.y) ? st.y : bottomY, bottomY);
 
   win = new BrowserWindow({
     width,
@@ -631,13 +401,6 @@ function createWindow() {
   });
 
   win.setAlwaysOnTop(true, "screen-saver");
-  /* 硬保险：把窗口尺寸上下限钉死。就算哪天又撞进 Windows 的贴靠热区，
-     DWM 也没法把它拉成 268x816 —— 尺寸上限卡在 520x420（最大档 264x310 还留了余量）。
-     TOP_GUARD 负责不撞进去，这里负责撞进去了也拉不动。 */
-  if (isWin) {
-    win.setMinimumSize(200, 200);
-    win.setMaximumSize(520, 420);
-  }
   if (isMac) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
   const query = { app: "1" };
@@ -665,7 +428,6 @@ function createWindow() {
 
   win.once("ready-to-show", () => {
     win.showInactive();
-    if (process.env.PET_STRESS) setTimeout(dragStress, 1800);   // 临时：本地压测用
     // 全局鼠标位置：瞳孔要跟着鼠标转，但窗口只有一小块，得由主进程喂坐标
     clearInterval(cursorTimer);
     cursorTimer = setInterval(() => {
@@ -700,10 +462,6 @@ function createWindow() {
   win.on("closed", () => {
     clearInterval(cursorTimer);
     cursorTimer = null;
-    clearInterval(geoTimer);
-    geoTimer = null;
-    stopDragPoll();
-    dragOffset = null;
     win = null;
   });
 
@@ -712,15 +470,6 @@ function createWindow() {
     const [wx, wy] = win.getPosition();
     writeState({ x: wx, y: wy });
   });
-
-  /* 窗口尺寸被外部改动时立刻恢复（拖动中也不放过） */
-  win.on("resize", () => enforceGeometry("resize"));
-  // 位置每 400ms 对一次账：跑出屏幕就拉回来
-  clearInterval(geoTimer);
-  geoTimer = setInterval(() => {
-    geoTick++;
-    enforceGeometry("tick");
-  }, 400);
 }
 
 /* ---------- 状态广播：把当前状态推给宠物窗和设置窗 ---------- */
@@ -950,9 +699,6 @@ function applySize(key) {
   if (!SIZES[key] || !win) return;
   ta.track("size_change", { size: key });
   stopPhysLoop();
-  sizeKeyNow = key;                 // bounds() 靠它算左右留白，先换再算
-  geoHold = Date.now() + 400;       // 自己在摆位置，自检这一会儿别插手
-  resetSizeBase();                  // 换了档位，基准尺寸要重新确立
   const { width, height } = windowSize(SIZES[key]);
   const b = win.getBounds();
   const cx = b.x + b.width / 2;
@@ -1092,9 +838,7 @@ function startCacheGuard() {
 
    装的部分交给 install.js：挂载 dmg → ditto 到 /Applications → 覆盖 → 重启。 */
 // PET_UPDATE_URL 只是给自测用（指向本地 http 服务喂假清单），平时不用管
-// 两个平台各一份清单：包格式完全不同（dmg / nsis exe），混在一起会互相抢版本号
-const UPDATE_URL = process.env.PET_UPDATE_URL ||
-  `https://gitee.com/boblv/bubu-pet/raw/master/${isWin ? "pc-win-update.json" : "pc-mac-update.json"}`;
+const UPDATE_URL = process.env.PET_UPDATE_URL || "https://gitee.com/boblv/bubu-pet/raw/master/pc-mac-update.json";
 const UPDATE_EVERY = 24 * 60 * 60_000;      // 每天看一次
 const UPDATE_FIRST_DELAY = 45_000;          // 启动后 45 秒再看，让首帧和天气先跑
 const UPDATE_H = 430;                       // 更新窗口初始高度，页面量完内容会自己调
@@ -1282,7 +1026,6 @@ async function downloadUpdate() {
   const parts = [];
   const totalMB = sizeMB(updateInfo.size);
   let lastTick = 0;
-  logUpdate(`开始下载 ${v}：${updateInfo.parts.length} 段 ${updateInfo.size || ""}，当前 ${appVersion()}`);
 
   try {
     const total = updateInfo.parts.length;
@@ -1307,68 +1050,47 @@ async function downloadUpdate() {
       parts.push(file);
     }
 
-    const pkgName = isWin ? `BubuPet-${v}-win-x64-setup.exe` : `我的卜卜-${v}-Mac-arm64.dmg`;
-    const pkg = path.join(app.getPath("downloads"), pkgName);
+    const dmg = path.join(app.getPath("downloads"), `我的卜卜-${v}-Mac-arm64.dmg`);
     pushUpdate({ phase: "verifying", pct: 99 });
-    const joined = await update.joinParts(parts, pkg);
+    const joined = await update.joinParts(parts, dmg);
     if (updateInfo.sha256) {
-      const got = await update.sha256File(pkg);
+      const got = await update.sha256File(dmg);
       if (got !== updateInfo.sha256) throw new Error("校验没通过，包可能没下全");
     }
     tray?.setToolTip("我的卜卜");
 
     ta.track("update_download", { version: v, ok: true });
-    logUpdate(`下载完成 ${pkg} ${cache.fmt(joined.bytes)}${updateInfo.sha256 ? "（sha256 对上）" : ""}`);
     pushUpdate({ phase: "installing" });
-    // PET_INSTALL_DRY=1 只走一遍流程不真装（自测用）
-    const dry = process.env.PET_INSTALL_DRY === "1";
-    const r = isWin
-      ? await installWin.installSilently(pkg, { dry, log: logUpdate })
-      : await install.installFromDmg(pkg, { dry });
+    // PET_INSTALL_DRY=1 只挂载看一眼包结构，不动 /Applications（自测用）
+    const r = await install.installFromDmg(dmg, { dry: process.env.PET_INSTALL_DRY === "1" });
     console.log(`[update] 安装结果：${r.method} ${r.ok ? "成功" : r.error}`);
-    logUpdate(`安装结果 method=${r.method} ok=${r.ok} ${r.error || ""}`);
     ta.track("update_install", { version: v, ok: !!r.ok, method: String(r.method || ""), error: String(r.error || "").slice(0, 120) });
 
     if (r.ok && r.method === "dry") {
-      pushUpdate({ phase: "done" });          // 自测：走到这一步就算跑通
+      pushUpdate({ phase: "done" });          // 自测：拷到这一步就算跑通
     } else if (r.ok && r.method === "auto") {
-      // pendingUpdate 是下次启动的「对账单」：新版起来第一件事就是核版本号写日志
-      writeState({ updateSeen: v, pendingUpdate: v });
-      if (isWin) {
-        // Windows：安装器已经静默跑起来了，它会自己把新版本拉起来（installer.nsi）
-        pushUpdate({ phase: "done" });
-        console.log(`[update] 已交给安装器：${pkg}`);
-        setTimeout(() => { quitting = true; app.quit(); }, 1200);
-        return;
-      }
+      writeState({ updateSeen: v });
       // 装完了就把安装包删掉：126MB 躺在「下载」里纯属占地方，攒几版就是几百兆。
       // 删的是我们自己刚下载的那个文件，用户原有的东西一个都不碰。
-      const cleaned = removeInstaller(pkg);
+      const cleaned = removeInstaller(dmg);
       pushUpdate({ phase: "done", cleaned });
-      console.log(`[update] 安装包${cleaned ? "已删除" : "删不掉，留在原处"}：${pkg}`);
+      console.log(`[update] 安装包${cleaned ? "已删除" : "删不掉，留在原处"}：${dmg}`);
       const target = r.target || "/Applications/我的卜卜.app";
       setTimeout(() => restartInto(target), 1100);
     } else {
-      // 装不进去就退回手动：把包装好打开，让用户自己装，别把人卡死在失败页。
-      // 这条路径必须留着包，用户自己清理。
-      // 便携版最常见：更新器不能静默替换正在跑的自己。这里把「你跑的是哪一份」
-      // 直接写出来，不然装完之后桌面还是老的那只，人根本不知道发生了什么事。
+      // 装不进去就退回手动：打开 dmg，让用户自己拖，别把人卡死在失败页。
+      // 这条路径必须留着包，拖完用户自己清理。
       pushUpdate({
         phase: "error",
-        error: isWin
-          ? (installWin.isPortable()
-            ? `现在跑的是便携版（${installWin.installDir()}），不能自己覆盖自己。安装包已经打开，装好后从桌面/开始菜单的「我的卜卜」启动，旧的文件夹可以删掉了`
-            : `${r.error || "装不进去"}。安装包已经打开，双击按提示下一步就行`)
-          : `${r.error || "装不进去"}。安装包已经帮你打开，把「卜卜」拖进「应用程序」也一样`,
+        error: `${r.error || "装不进去"}。安装包已经帮你打开，把「卜卜」拖进「应用程序」也一样`,
       });
-      await shell.openPath(pkg);
-      shell.showItemInFolder(pkg);
+      await shell.openPath(dmg);
+      shell.showItemInFolder(dmg);
     }
-    console.log(`[update] 下载完成 ${pkg} ${cache.fmt(joined.bytes)}`);
+    console.log(`[update] 下载完成 ${dmg} ${cache.fmt(joined.bytes)}`);
   } catch (e) {
     tray?.setToolTip("我的卜卜");
     console.warn("[update] 下载失败", e && e.message);
-    logUpdate(`下载/校验失败：${(e && e.message) || e}`);
     ta.track("update_download", { version: v, ok: false, error: String((e && e.message) || "").slice(0, 120) });
     pushUpdate({ phase: "error", error: (e && e.message) || "网络出错，过会儿再试" });
   } finally {
@@ -1546,8 +1268,7 @@ function pushTrayState() {
   }
 }
 
-/** 贴着托盘图标弹：下方放得下就往下，放不下翻到上面（Windows 任务栏常在底部），
-    两边都不够才夹在可视区里，不让它跑出屏幕 */
+/** 贴在托盘图标正下方；屏幕边缘会翻到上面/左右夹住，不让它跑出可视区 */
 function placeTrayMenu() {
   if (!tray || !trayMenuWin || trayMenuWin.isDestroyed()) return;
   const tb = tray.getBounds();
@@ -1555,14 +1276,8 @@ function placeTrayMenu() {
   const [w, h] = trayMenuWin.getSize();
   let x = Math.round(tb.x + tb.width / 2 - w / 2);
   x = Math.max(wa.x + 4, Math.min(x, wa.x + wa.width - w - 4));
-
-  const below = wa.y + wa.height - (tb.y + tb.height);
-  const above = tb.y - wa.y;
-  let y;
-  if (below >= h + 6) y = Math.round(tb.y + tb.height + 2);
-  else if (above >= h + 6) y = Math.round(tb.y - h - 2);
-  else y = Math.max(wa.y + 4, wa.y + wa.height - 4 - h);
-
+  let y = Math.round(tb.y + tb.height + 2);
+  if (y + h > wa.y + wa.height - 4) y = Math.max(wa.y + 4, wa.y + wa.height - 4 - h);
   trayMenuWin.setBounds({ x, y, width: w, height: h });
 }
 
@@ -1697,88 +1412,11 @@ ipcMain.on("tray:act", (_e, msg) => {
     // 下面几个会开新窗口 / 退出：窗口一出来面板自己就失焦了，不用手动关
     case "settings.weather": openSettings({ only: "weather" }); return;
     case "update": openUpdateWin({ check: true }); return;
-    case "diag": showDiag(); return;
-    case "dragtest": dragStress(); return;
     case "quit": quitting = true; app.quit(); return;
     default: break;
   }
   pushTrayState();
 });
-
-/* ---------- 拖动压测：把「往上拖 12 次」这个动作在进程内重放一遍 ----------
-   用户报的现象是「往上拖七八次以后慢慢没高度」，靠人手一次一次点很难对账，
-   所以做成一条菜单：程序自己按真实路径跑 12 轮「拖到顶 → 松手 → 落回地面」，
-   每轮记下窗口宽高/位置/基准尺寸，最后写到桌面 bubu-dragtest.txt。
-   如果窗口真的在掉高度，这份表里第 N 轮的数字会明显小于第 1 轮。 */
-let stressRunning = false;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function dragStress() {
-  if (!win || win.isDestroyed() || stressRunning) return;
-  stressRunning = true;
-  const log = [];
-  const rec = (tag) => {
-    if (!win || win.isDestroyed()) return;
-    const g = win.getBounds();
-    const base = sizeBase ? `${sizeBase.width}x${sizeBase.height}` : "null";
-    const want = windowSize(SIZES[sizeKeyNow] || SIZES.m);
-    log.push(`${String(tag).padEnd(9)} 窗口 ${String(g.width + "x" + g.height).padEnd(9)}`
-      + ` @${g.x},${g.y}\t基准 ${String(base).padEnd(9)} 应为 ${want.width}x${want.height}`);
-  };
-  try {
-    stopPhysLoop();
-    dragOffset = null;
-    await sleep(260);
-    rec("起点");
-    const b0 = bounds();
-    for (let i = 1; i <= 12; i++) {
-      /* 按真实拖动路径走：dragOffset 有值 = 「握着」，这段自检不纠尺寸；
-         每帧 40px、16ms 一帧，和 60Hz 轮询一致。 */
-      dragOffset = { x: 0, y: 0 };
-      let y = win.getPosition()[1];
-      let guard = 0;
-      while (y > b0.y && guard++ < 200) {
-        y = Math.max(b0.y, y - 40);
-        safePos(win.getPosition()[0], y, false);
-        await sleep(16);
-      }
-      rec(`拖到顶#${i}`);
-      await sleep(80);
-      dragOffset = null;
-      launchPhysics(0, 0);              // 松手 → 重力落地 → 落定后 settle 对账
-      await sleep(1200);
-      rec(`落地#${i}`);
-      await sleep(150);
-    }
-    rec("结束");
-  } catch (e) {
-    log.push(`压测中断：${e && e.message}`);
-  }
-  stressRunning = false;
-  try {
-    const want = windowSize(SIZES[sizeKeyNow] || SIZES.m);
-    const tail = (() => {
-      try {
-        return fs.readFileSync(path.join(app.getPath("userData"), "drag.log"), "utf8")
-          .trim().split("\n").slice(-25);
-      } catch { return ["(没有 drag.log)"]; }
-    })();
-    const out = path.join(app.getPath("desktop"), "bubu-dragtest.txt");
-    fs.writeFileSync(out, "\uFEFF" + [
-      `我的卜卜 ${appVersion()}   拖动压测（12 轮：拖到顶 → 松手 → 落地）`,
-      `时间 ${new Date().toLocaleString()}   平台 ${process.platform}   尺寸档 ${sizeKeyNow}`,
-      `应为 ${want.width}x${want.height}   FLOOR_MARGIN=${PHYS.FLOOR_MARGIN}`,
-      "",
-      ...log,
-      "",
-      "---- drag.log 尾部（几何自检记录在这里）----",
-      ...tail,
-    ].join("\r\n"), "utf8");
-    shell.openPath(out);
-  } catch (e) {
-    console.warn("[dragtest] 写不出来", e && e.message);
-  }
-}
 
 function buildTray() {
   tray = new Tray(trayIcon());
@@ -1788,10 +1426,8 @@ function buildTray() {
     tray.on("click", () => openTrayMenu());
     tray.on("right-click", () => openTrayMenu());
   } else {
-    // Windows 也用同一块自绘面板：原生菜单里塞不下「有新版本」红点/缓存占用这些
-    tray.on("click", () => openTrayMenu());
-    tray.on("right-click", () => openTrayMenu());
-    tray.on("double-click", () => toggleVisible());
+    tray.setContextMenu(trayMenu());
+    tray.on("click", () => toggleVisible());
   }
 }
 
@@ -1804,7 +1440,6 @@ function toggleVisible() {
 /* ---------- IPC ---------- */
 ipcMain.on("pet:ignore", (_e, shouldIgnore) => {
   if (!win) return;
-  if (dragOffset) return;            // 拖动途中不许开穿透，否则松手事件会丢
   if (shouldIgnore === ignoring) return;
   ignoring = shouldIgnore;
   win.setIgnoreMouseEvents(!!shouldIgnore, { forward: true });
@@ -1817,15 +1452,8 @@ ipcMain.on("pet:ignore", (_e, shouldIgnore) => {
    直到叶子贴住菜单栏为止。没有磁吸、没有跳变、也不会「拖到一半拖不动」。 */
 function maxShift() {                       // 画布能在窗口里上移的上限 = 头顶透明带 + 气泡位
   if (!win || win.isDestroyed()) return 0;
-  /* Windows 上这个必须为 0。mac 的 workArea.y 是菜单栏下沿（约 25），窗口顶被系统钳在那儿，
-     想让宠物「顶到菜单栏底下」只能靠窗口内部位移；Windows 的 workArea.y 就是屏幕最上沿、
-     窗口已经贴在天花板上，再让画布在窗口里往上走就是把宠物往屏幕外推 ——
-     拖到顶部时看着「越拖越矮」，可点的范围也跟着缩，松手往下拖又会整体跳一下。 */
-  if (isWin) return 0;
   const [, h] = win.getSize();
   const petH = h - BUBBLE_ROOM;
-  /* = 宠物头顶那段透明带（画布 89/420）+ 上面一整块气泡位。
-     顶到这个数时，宠物「看得见的头顶」正好贴在窗口顶上 —— 再多就把头切掉了。 */
   return Math.max(0, h - petH - 6 + Math.round((petH * 89) / 420));
 }
 /* 「虚拟窗口位置」= 窗口 y 减掉窗口内位移，也就是宠物在屏幕上真正所处的那一格位置。
@@ -1843,109 +1471,54 @@ function setShift(px) {
   if (win && !win.isDestroyed()) win.webContents.send("pet:command", `shift:${v}`);
 }
 
-/* ---------- 拖动：主进程按光标 60Hz 轮询，不靠页面的 pointermove ----------
-   以前窗口位置是「页面每来一个 pointermove 就发一条 IPC」驱动的，Windows 上有两个硬伤：
+ipcMain.on("pet:drag-start", () => {
+  if (!win) return;
+  stopPhysLoop();                 // 抓住就停下所有飞行
+  dragVel = null;                 // 每次重新抓都清零，别沿用上一次拖动留下的速度
+  const c = screen.getCursorScreenPoint();
+  const [wx] = win.getPosition();
+  // 抓取点和「虚拟位置」对齐，宠物就不会在抓起来的瞬间上下跳一下
+  dragOffset = { x: c.x - wx, y: c.y - virtualY() };
+  lastDragPoint = { x: c.x, y: c.y, t: Date.now() };
+  win.setIgnoreMouseEvents(false);
+  ignoring = false;
+});
 
-   1) 每次 setPosition 都可能让系统发 WM_CAPTURECHANGED，Chromium 借机把指针捕获丢掉，
-      页面随即收到 lostpointercapture —— 以前那玩意儿被当成「松手」直接收尾，于是
-      拖到一半卜卜忽然掉下去：位置变低、能抓的范围跟着往下移、最后贴到屏幕最底下。
-      （这是「拖着一会自己高度就变低」最可能的原因，抓起来的那一下也会因为
-       setIgnoreMouseEvents 同样丢一次捕获。）
-   2) IPC 一来一回差一帧，鼠标一快窗口就追不上，看着一蹦一蹦。
-
-   现在页面只负责「抓起了 / 松开了」两件事，位置全由主进程按光标轮询算，1:1 跟手：
-   丢捕获、丢 pointermove 都不影响跟手，只有真松手（pointerup / buttons=0）才收尾。 */
-let dragPoll = null;
-let dragLastC = null;
-
-function dragTarget(c) {
+ipcMain.on("pet:drag-move", () => {
+  if (!win || !dragOffset) return;
+  const c = screen.getCursorScreenPoint();
   const b = bounds();
   let nx = Math.round(c.x - dragOffset.x);
-  let ny = Math.round(c.y - dragOffset.y);      // 虚拟位置：宠物该在的窗口高度
+  const vy = Math.round(c.y - dragOffset.y);     // 虚拟位置：宠物该在的窗口高度
   nx = Math.max(b.x, Math.min(nx, b.maxX));
-  ny = Math.max(b.y, Math.min(ny, b.maxY - PHYS.FLOOR_MARGIN));
+  // 窗口顶被菜单栏钳住之后，剩下那段拖动量交给窗口内部的位移，宠物继续跟手往上
+  let ny = Math.max(b.y, Math.min(vy, b.maxY - PHYS.FLOOR_MARGIN));
+
+  // 采样速度（最近一次移动的瞬时速度）
+  const now = Date.now();
+  const dt = now - lastDragPoint.t;
+  if (dt > 0 && dt < 120) {
+    const ivx = (c.x - lastDragPoint.x) * 1000 / dt;
+    const ivy = (c.y - lastDragPoint.y) * 1000 / dt;
+    if (dragVel == null) dragVel = { vx: ivx, vy: ivy };
+    else {
+      dragVel.vx = dragVel.vx * 0.55 + ivx * 0.45;
+      dragVel.vy = dragVel.vy * 0.55 + ivy * 0.45;
+    }
+  }
+  lastDragPoint = { x: c.x, y: c.y, t: now };
+
   // 快贴边时吸过去
   const snap = PHYS.SNAP;
   if (nx <= b.x + snap) nx = b.x;
   if (nx >= b.maxX - snap) nx = b.maxX;
   if (ny >= b.maxY - PHYS.FLOOR_MARGIN - snap) ny = b.maxY - PHYS.FLOOR_MARGIN;
-  return { nx, ny };
-}
 
-function dragTick(cIn) {
-  if (!win || win.isDestroyed() || !dragOffset) return;
-  const c = cIn || screen.getCursorScreenPoint();
-  if (!cIn && dragLastC && c.x === dragLastC.x && c.y === dragLastC.y) return;  // 没动就别折腾窗口
-  const now = Date.now();
-  if (dragLastC) {
-    const dt = now - dragLastC.t;
-    if (dt > 0 && dt < 120) {
-      const ivx = (c.x - dragLastC.x) * 1000 / dt;
-      const ivy = (c.y - dragLastC.y) * 1000 / dt;
-      if (dragVel == null) dragVel = { vx: ivx, vy: ivy };
-      else {
-        dragVel.vx = dragVel.vx * 0.55 + ivx * 0.45;
-        dragVel.vy = dragVel.vy * 0.55 + ivy * 0.45;
-      }
-    }
-  }
-  dragLastC = { x: c.x, y: c.y, t: now };
-  const { nx, ny } = dragTarget(c);
   safePos(nx, ny, false);
-  setShift(ny - Math.round(c.y - dragOffset.y));
-  checkSizeWhileDrag();
-}
-
-function startDragPoll() {
-  stopDragPoll();
-  dragLastC = null;
-  dragPoll = setInterval(dragTick, 1000 / 60);
-}
-function stopDragPoll() {
-  clearInterval(dragPoll);
-  dragPoll = null;
-  dragLastC = null;
-}
-
-ipcMain.on("pet:drag-start", (_e, pt) => {
-  if (!win) return;
-  stopPhysLoop();                 // 抓住就停下所有飞行
-  dragVel = null;                 // 每次重新抓都清零，别沿用上一次拖动留下的速度
-  const c = screen.getCursorScreenPoint();
-  /* 上次要是拖到顶上留下了内部位移，先把它还原成真实位置再抓 ——
-     否则抓起来的一瞬间宠物会从窗口顶「掉」回窗口底，看着像抽了一下。 */
-  if (viewShift > 0) {
-    const [x0, y0] = win.getPosition();
-    win.setPosition(x0, Math.round(y0 - viewShift));
-    setShift(0);
-  }
-  enforceGeometry("drag-start");
-  dragSizeAt = 0;             // 每次重新抓都归零，进拖动就先量一次
-  const [wx] = win.getPosition();
-  dragOffset = { x: c.x - wx, y: c.y - virtualY() };
-  lastDragPoint = { x: c.x, y: c.y, t: Date.now() };
-  /* 只在「真的在穿透」时才去改窗口样式。Electron 每次调用 setIgnoreMouseEvents 都会碰
-     SetWindowLong / SetLayeredWindowAttributes，Windows 借这个机会把鼠标捕获重置掉。 */
-  if (ignoring !== false) {
-    ignoring = false;
-    win.setIgnoreMouseEvents(false);
-  }
-  startDragPoll();
-  logDrag("start");
-});
-
-/* 页面还会发 drag-move，但位置已经由轮询驱动 —— 这里只当「这一帧立刻对一次」的提示。
-   不用事件里的 screenX/screenY：某些环境（远程桌面、DPR 非整数的屏）报的是物理像素，
-   拿来做位置会让卜卜一下蹿出去几十上百像素，反而更乱。 */
-ipcMain.on("pet:drag-move", () => {
-  if (!win || !dragOffset) return;
-  dragTick();
+  setShift(ny - vy);        // 顶住的那一段 = 虚拟位置和实际窗口位置的差
 });
 
 ipcMain.on("pet:drag-end", () => {
-  if (!dragOffset) return;           // 重复收尾（正常松手 + 兜底）只认第一次
-  dragTick();                        // 补最后一帧
-  stopDragPoll();
   const v = dragVel || { vx: 0, vy: 0 };
   dragVel = null;
   dragOffset = null;
@@ -1954,7 +1527,6 @@ ipcMain.on("pet:drag-end", () => {
 
   const b = bounds();
   const [wx] = win.getPosition();
-  logDrag("end");
   ta.track("pet_drag", {
     place: wx <= b.x + PHYS.SNAP ? "left" : wx >= b.maxX - PHYS.SNAP ? "right" : "free",
     at_top: viewShift > 0,
@@ -1988,7 +1560,7 @@ function stickTo(side) {
     const f = Math.min(1, (Date.now() - start) / dur);
     const ease = 1 - Math.pow(1 - f, 1.7);
     safePos(Math.round(fx + (tx - fx) * ease), fy, false);
-    if (f >= 1) { clearInterval(t); savePos(); setTimeout(() => enforceGeometry("stick-settle"), 200); }
+    if (f >= 1) { clearInterval(t); savePos(); }
   }, 1000 / 60);
 }
 
@@ -2127,12 +1699,6 @@ function keepAccessory() {
 app.whenReady().then(() => {
   keepAccessory();
   app.on("did-become-active", goAccessory);   // 每次被激活再压一次，防后来被改回去
-  // Windows 会带一条默认菜单栏（File / Edit …），点 Alt 就冒出来，跟桌宠不搭
-  if (isWin) Menu.setApplicationMenu(null);
-  // 通知归属：不设这个，Windows 的 toast 没有身份，天气/更新提醒有时候干脆不弹。
-  // 用 exe 自己的路径当 AUMID，不需要额外注册开始菜单快捷方式。
-  if (isWin) { try { app.setAppUserModelId(process.execPath); } catch { /* 老系统没有就算了 */ } }
-  checkPendingUpdate();        // 上次更新装成没装成，这次启动才算得出来
   refreshCacheSize();          // 实测一遍走盘 1ms 都不到，先量好再建托盘，菜单里数字才是真的
     /* 使用统计先起：appId 没填（electron/ta-config.json）就整个模块静默，
        后面所有 ta.track 都是空调用，不产生任何网络请求。 */

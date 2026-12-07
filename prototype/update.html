@@ -183,7 +183,7 @@
     }),
     available: (s) => ({
       ico: "↑", title: `发现新版本 ${s.latest}`,
-      sub: `当前 ${s.current}${s.size ? ` · 安装包 ${s.size}` : ""}${s.notes && s.notes.length ? " · 下面是这次的改动" : ""}`,
+      sub: `当前 ${s.current}${s.size ? ` · Mac 安装包 ${s.size}` : ""}${s.notes && s.notes.length ? " · 下面是这次的改动" : ""}`,
       main: "下载并安装", alt: "稍后再说", notes: s.notes || [],
     }),
     downloading: (s) => ({
@@ -195,20 +195,20 @@
     }),
     verifying: (s) => ({
       ico: "🔍", title: "正在校验安装包…",
-      sub: "对一下 sha256，确认一个字节都没缺", progIndet: true,
+      sub: "对一下 sha256，确认 126MB 一个字节都没缺", progIndet: true,
     }),
     installing: (s) => ({
-      ico: "📦", title: "正在安装新版本…",
-      sub: "装完自动重启，不用管", progIndet: true,
+      ico: "📦", title: "正在装到「应用程序」…",
+      sub: "旧包会先挪开，装完自动重启", progIndet: true,
     }),
     done: (s) => ({
-      // 别写「装好了」：Windows 这条路是把安装器交给系统静默跑，主进程随后就退，
-      // 这一刻其实还没装完。0.3.25 就是这么把人忽悠了 —— 说装好了、人没了、版本没变。
-      ico: "🎉", ok: true, title: `正在换成 ${s.latest}`,
+      ico: "🎉", ok: true, title: `装好了，${s.latest} 就位`,
       // 装成功会把下载的安装包删掉，这里说一声，免得用户回头找不到文件以为出错了
-      sub: s.cleaned === false
-        ? "卜卜会关掉一下，装好自己回来（装好的包没删，可以在下载目录里自己清）"
-        : "卜卜会关掉一下，装好自己回来 —— 桌面上那只就是新版",
+      sub: s.cleaned === true
+        ? "正在重启卜卜，稍等一下下 · 下载的安装包已经删掉了"
+        : s.cleaned === false
+          ? "正在重启卜卜，稍等一下下（安装包没删掉，可以在「下载」里自己清）"
+          : "正在重启卜卜，稍等一下下",
     }),
     error: (s) => ({
       ico: "!", warn: true, title: "这次没更新成功",

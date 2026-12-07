@@ -165,8 +165,6 @@
            <span class="txt">有新版本 ${esc(st.updateVersion)} · 点这里更新</span>
          </div>`
       : row({ act: "update", ico: "↻", label: st.update });
-    h += row({ act: "diag", ico: "🩺", label: "位置诊断…" });
-    h += row({ act: "dragtest", ico: "🧪", label: "拖动压测（12 轮）…" });
     h += `<div class="hr"></div>`;
     h += row({ act: "quit", cls: "danger", label: "退出" });
 
