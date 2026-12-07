@@ -62,8 +62,6 @@ let physTimer = null;    // 逐帧循环句柄
 let lastDragPoint = null; // 拖动采样：{x,y,t}
 let dragVel = null;       // 拖动采样速度：{vx,vy}
 let viewShift = 0;        // 宠物在窗口里被顶上去多少 px（顶到菜单栏时 > 0）
-let shiftTimer = null;    // 松手后把 viewShift 收回去的动画句柄
-let dragShift0 = 0;       // 这次拖动开始时的 viewShift
 
 /* ---------- 窗口尺寸换算：宠物画布 300×420 ----------
    高度 = 画布高 + BUBBLE_ROOM（一块气泡空间，平时在上方；贴到天花板时翻到下方）。
@@ -110,7 +108,8 @@ function bounds() {
 /* ---------- 物理体：松手后由主进程逐帧积分 ---------- */
 function launchPhysics(vx, vy) {
   const b = bounds();
-  const [x, y] = win.getPosition();
+  const [x] = win.getPosition();
+  const y = virtualY();
   const body = {
     px: x, py: y,                  // 浮点位置
     vx, vy,
@@ -194,10 +193,11 @@ function stepPhysics(body) {
     } else body.vx = 0;
   }
 
-  // 天花板：纯碰撞，撞完自然往下掉。不吸附、不残留 —— 轻碰只是把上冲速度清掉，
-  // 重力会立刻把它带回去；砸得狠一点给个小回弹和挤压，跟撞左右墙一个手感。
-  if (body.py <= b.y) {
-    body.py = b.y;
+  // 天花板：宠物叶子能真的顶到菜单栏，所以物理上界是「窗口顶再往上一个 maxShift」。
+  // 纯碰撞，撞完自然往下掉：轻碰只清掉上冲速度，砸得狠一点给个小回弹和挤压。
+  const ceilY = b.y - maxShift();
+  if (body.py <= ceilY) {
+    body.py = ceilY;
     const hit = -body.vy;
     if (hit > 700) {
       body.vy = -hit * 0.25;
@@ -237,7 +237,9 @@ function stepPhysics(body) {
     win.webContents.send("pet:command", `stick:${stuckNow}`);
   }
 
-  win.setPosition(Math.round(body.px), Math.round(body.py), false);
+  const wy = Math.max(b.y, Math.round(body.py));
+  win.setPosition(Math.round(body.px), wy, false);
+  setShift(wy - Math.round(body.py));
 
   // 挤压回弹弹簧
   springStep(body, dt);
@@ -358,6 +360,11 @@ function createWindow() {
     setShift(readState().shift || 0);
     // 开场白说完再把今天的天气挂上去（每天只挂一次）
     setTimeout(autoWeatherOnce, 4200);
+  });
+
+  // ?dbg=1 时页面逐帧吐 DBG 行，这里转到终端方便核对拖动有没有跳变
+  win.webContents.on("console-message", (e, lvl, msg) => {
+    if (String(msg).startsWith("DBG")) console.log(String(msg));
   });
 
   win.once("ready-to-show", () => {
@@ -1323,6 +1330,14 @@ function maxShift() {                       // 画布能在窗口里上移的上
   const petH = h - BUBBLE_ROOM;
   return Math.max(0, h - petH - 6 + Math.round((petH * 89) / 420));
 }
+/* 「虚拟窗口位置」= 窗口 y 减掉窗口内位移，也就是宠物在屏幕上真正所处的那一格位置。
+   拖动和物理都按这个坐标算，窗口顶撞到菜单栏之后就只涨 shift、不长 y，
+   这样宠物在屏幕上是 1:1 跟手的，松手/落地时 shift 又自然归零，中间不会有跳变。 */
+function virtualY() {
+  if (!win || win.isDestroyed()) return 0;
+  return win.getPosition()[1] - viewShift;
+}
+
 function setShift(px) {
   const v = Math.max(0, Math.min(Math.round(px), maxShift()));
   if (v === viewShift) return;
@@ -1333,12 +1348,10 @@ function setShift(px) {
 ipcMain.on("pet:drag-start", () => {
   if (!win) return;
   stopPhysLoop();                 // 抓住就停下所有飞行
-  clearInterval(shiftTimer);      // 抓住的那一刻停止「剥离」，位移跟着这次拖动走
-  shiftTimer = null;
-  dragShift0 = viewShift;
   const c = screen.getCursorScreenPoint();
-  const [wx, wy] = win.getPosition();
-  dragOffset = { x: c.x - wx, y: c.y - wy };
+  const [wx] = win.getPosition();
+  // 抓取点和「虚拟位置」对齐，宠物就不会在抓起来的瞬间上下跳一下
+  dragOffset = { x: c.x - wx, y: c.y - virtualY() };
   lastDragPoint = { x: c.x, y: c.y, t: Date.now() };
   win.setIgnoreMouseEvents(false);
   ignoring = false;
@@ -1349,11 +1362,10 @@ ipcMain.on("pet:drag-move", () => {
   const c = screen.getCursorScreenPoint();
   const b = bounds();
   let nx = Math.round(c.x - dragOffset.x);
-  let ny = Math.round(c.y - dragOffset.y);
+  const vy = Math.round(c.y - dragOffset.y);     // 虚拟位置：宠物该在的窗口高度
   nx = Math.max(b.x, Math.min(nx, b.maxX));
   // 窗口顶被菜单栏钳住之后，剩下那段拖动量交给窗口内部的位移，宠物继续跟手往上
-  const overTop = Math.max(0, b.y - ny);
-  ny = Math.max(b.y, Math.min(ny, b.maxY - PHYS.FLOOR_MARGIN));
+  let ny = Math.max(b.y, Math.min(vy, b.maxY - PHYS.FLOOR_MARGIN));
 
   // 采样速度（最近一次移动的瞬时速度）
   const now = Date.now();
@@ -1375,14 +1387,8 @@ ipcMain.on("pet:drag-move", () => {
   if (nx >= b.maxX - snap) nx = b.maxX;
   if (ny >= b.maxY - PHYS.FLOOR_MARGIN - snap) ny = b.maxY - PHYS.FLOOR_MARGIN;
 
-  /* 归一化：窗口离顶还有余量时，把这部分位移还给窗口本身 —— 宠物在屏幕上的位置
-     一个像素都不变，但 shift 归零，之后的落地/松手回到常规布局。 */
-  let sh = dragShift0 + overTop;
-  if (ny - sh >= b.y) { ny -= sh; sh = 0; }
-  dragShift0 = sh;                       // 归一化后按新的基准继续跟手
-
   win.setPosition(nx, ny, false);
-  setShift(sh);
+  setShift(ny - vy);        // 顶住的那一段 = 虚拟位置和实际窗口位置的差
 });
 
 ipcMain.on("pet:drag-end", () => {

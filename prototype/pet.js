@@ -536,6 +536,16 @@
   requestAnimationFrame(() => requestAnimationFrame(layout));
   window.addEventListener("resize", layout);
 
+  /* 调试：?dbg=1 时逐帧把「宠物在屏幕上的 y」打到控制台（主进程转出来读），
+     用来确认拖动时有没有跳变。平时不加载。 */
+  if (params.get("dbg")) {
+    (function loop() {
+      const r = pet.getBoundingClientRect();
+      console.log(`DBG ${Math.round(performance.now())} ${Math.round(window.screenY + r.top)} ${shift}`);
+      requestAnimationFrame(loop);
+    })();
+  }
+
   /* 主进程算好的窗口内位移；顺带决定气泡在头顶还是脚下。
      阈值带滞回：往上顶到 44px 翻到脚下，收回到 12px 以内翻回头顶，免得在边界上抖。 */
   function setShift(px) {
