@@ -148,7 +148,8 @@ Section "卜卜" SecMain
   FileClose $8
 
   ; ---------- 静默更新：装完自己把新版拉起来 ----------
-  ; 以前这一步在 cmd 里用 start 干，主程序早退了、路径又带中文，经常没起来，
+  ; 以前这一步在 cmd 里用 start 干（setup.exe /S && ping && start app），
+  ; 那条命令行首尾被 cmd /c 的解析规则各啃掉一个引号，安装器压根没起来。
   ; 用户看到的就是「提示装好了 → 卜卜不见了 → 桌面还是老版本」。
   ${If} $IsSilent == "1"
     Exec '"$INSTDIR\${APPNAME}.exe"'

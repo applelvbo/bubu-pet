@@ -4,11 +4,12 @@
      → 主进程退出 → 安装器 taskkill 掉残留、覆盖文件、装完由安装器自己 Exec 新版
      → 新版起来后核对版本号（见 main.js 的 pendingUpdate）
 
-   为什么不起 cmd：0.3.25 之前是 `cmd /c "setup.exe /S && ping && start app"`，
-   用户目录带中文（C:\Users\吕博\...）时 cmd 的 /c 引号解析 + 控制台代码页会把
-   整条命令行啃坏，结果是「App 说装好了 → 自己退了 → 其实安装器根本没跑起来，
-   桌面还是老版本」。现在改成 spawn(setup, ["/S"])：Node 走 CreateProcess 传
-   UTF-16 参数，没有引号和代码页这一层，路径多怪都不怕。
+   为什么不起 cmd：0.3.25 之前是 `cmd /c "setup.exe /S && ping && start app"`。
+   这条命令行里有三对引号外加 && 和 >，正好踩中 cmd /c 的解析规则（首字符是引号、
+   又含特殊字符时，它只把最外层那一对引号剥掉），于是首尾各啃掉一个引号，
+   剩下的串谁的看不懂 —— 安装器根本没起来，App 却已经说了「装好了」然后退出。
+   现在改成 spawn(setup, ["/S"])：Node 走 CreateProcess 直接传参数，不过 shell，
+   没有引号和代码页这一层，路径多怪都不怕。
    「装完再启动」的活儿也交给安装器自己干（installer.nsi 里 ${If} ${Silent} → Exec），
    它最清楚最后装到哪、装没装成。
 
