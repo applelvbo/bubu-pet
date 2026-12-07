@@ -26,6 +26,8 @@ echo "== 打包 卜卜 $VER =="
 rm -rf "$STAGE"
 mkdir -p "$STAGE/electron" "$STAGE/prototype" "$STAGE/assets/idle" "$STAGE/assets/sounds"
 cp electron/*.js "$STAGE/electron/"
+# 统计配置是 json，不在 *.js 里；漏了它 appId 就永远是空 → 静默不上报
+cp electron/ta-config.json "$STAGE/electron/"
 # prototype 里 _backup/ 是 12-02 的旧备份，别打进包
 rsync -a --exclude '_backup' prototype/ "$STAGE/prototype/"
 cp assets/idle/*.png "$STAGE/assets/idle/"
