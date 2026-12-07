@@ -515,19 +515,34 @@
 
   pet.addEventListener("pointercancel", () => clearTimeout(pressTimer));
 
-  pet.addEventListener("pointerup", (e) => {
-    if (!dragging) return;
+  /* 收尾统一走这里：正常松手、拖到窗口外松手、窗口失焦、指针捕获丢失都调它。
+     Windows 上窗口跟着光标跑的时候，浏览器可能先把鼠标判成「离开文档」→ 主进程开了
+     点击穿透，pointerup 就永远收不到了，宠物会卡在半空中不上不下。 */
+  function finishDrag() {
+    if (!dragging) return false;
+    const wasMoved = moved;
     dragging = false;
+    moved = false;
     clearTimeout(pressTimer);
     pet.classList.remove("dragging");
-    if (moved) {
-      if (inApp) desk.dragEnd();   // 桌面版窗口位置由主进程管，渲染层不用记 userMoved
-      else userMoved = true;
-      return;
-    }
-    if (longPressed) return;
+    if (inApp) desk.dragEnd();     // 桌面版窗口位置由主进程管，渲染层不用记 userMoved
+    else if (wasMoved) userMoved = true;
+    return wasMoved;
+  }
+
+  pet.addEventListener("pointerup", (e) => {
+    if (!dragging) return;
+    const wasMoved = moved;
+    const wasLong = longPressed;
+    finishDrag();
+    if (wasMoved || wasLong) return;
     onClick(e);
   });
+
+  // 兜底三件套：指针在别的元素上松开、捕获丢了、窗口被抢焦点
+  document.addEventListener("pointerup", () => { if (dragging) finishDrag(); });
+  pet.addEventListener("lostpointercapture", () => { if (dragging) finishDrag(); });
+  window.addEventListener("blur", () => { if (dragging) finishDrag(); });
 
   function onClick(e) {
     const now = Date.now();
@@ -628,13 +643,20 @@
   if (inApp) {
     let over = null;
     window.addEventListener("mousemove", (e) => {
+      // 拖动中一律不开穿透：窗口跟着光标跑的时候会有一两帧「光标在窗外」，
+      // 这时开穿透等于把 pointerup 扔掉，宠物就卡在半空了
+      if (dragging) return;
       const el = document.elementFromPoint(e.clientX, e.clientY);
       const isOver = !!el && !!el.closest("#pet");
       if (isOver === over) return;
       over = isOver;
       desk.setIgnore(!isOver);
     });
-    document.addEventListener("mouseleave", () => { over = false; desk.setIgnore(true); });
+    document.addEventListener("mouseleave", () => {
+      if (dragging) return;
+      over = false;
+      desk.setIgnore(true);
+    });
     desk.setIgnore(true);
 
     desk.onCommand((cmd) => {

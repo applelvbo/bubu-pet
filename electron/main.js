@@ -1466,6 +1466,7 @@ function toggleVisible() {
 /* ---------- IPC ---------- */
 ipcMain.on("pet:ignore", (_e, shouldIgnore) => {
   if (!win) return;
+  if (dragOffset) return;            // 拖动途中不许开穿透，否则松手事件会丢
   if (shouldIgnore === ignoring) return;
   ignoring = shouldIgnore;
   win.setIgnoreMouseEvents(!!shouldIgnore, { forward: true });
@@ -1545,6 +1546,7 @@ ipcMain.on("pet:drag-move", () => {
 });
 
 ipcMain.on("pet:drag-end", () => {
+  if (!dragOffset) return;           // 重复收尾（正常松手 + 兜底）只认第一次
   const v = dragVel || { vx: 0, vy: 0 };
   dragVel = null;
   dragOffset = null;
