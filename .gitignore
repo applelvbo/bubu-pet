@@ -2,6 +2,9 @@
 node_modules/
 mobile/node_modules/
 
+# ---------- 手机端整套源码不进公开仓库 ----------
+/mobile/
+
 # ---------- 构建产物（体积大、可重建） ----------
 release/
 /mobile/dist/
