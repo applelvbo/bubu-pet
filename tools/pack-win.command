@@ -20,7 +20,11 @@ STAGE="/tmp/bubu-win-stage"
 SRC="$ROOT/.cache/win-electron"
 OUT="$ROOT/release/win-unpacked"
 ASAR="$ROOT/node_modules/.bin/asar"
+# exe 文件名和安装目录保持 ASCII 的 BubuPet：0.3.25 及更早的自动更新里写死了
+# 「装完 start <老路径>」，一改名老版本升上来就拉不起新版。对外显示叫「我的卜卜」，
+# 靠 exe 里的版本信息（FileDescription，资源管理器/任务管理器读它）+ 快捷方式名 + 安装器标题。
 APPNAME="BubuPet"
+TITLE="我的卜卜"
 
 [ -d "$SRC" ] || { echo "缺少 $SRC：先把 electron win32 包解到这里（见脚本顶部注释）"; exit 1; }
 
@@ -39,7 +43,6 @@ cp assets/sounds/*.mp3 "$STAGE/assets/sounds/"
 cat > "$STAGE/package.json" <<JSON
 { "name": "bubu-pet", "productName": "卜卜", "version": "$VER", "main": "electron/main.js", "private": true }
 JSON
-
 # 2) asar
 mkdir -p "$ROOT/release"
 rm -f "$ROOT/app.asar"
@@ -61,9 +64,19 @@ rm -rf "$OUT"
 cp -R "$SRC" "$OUT"
 rm -f "$OUT/resources/default_app.asar"
 cp "$ROOT/app.asar" "$OUT/resources/app.asar"
-cp build/icon.ico "$OUT/resources/icon.ico"
-mv "$OUT/electron.exe" "$OUT/$APPNAME.exe"
 rm -f "$ROOT/app.asar"
+mv "$OUT/electron.exe" "$OUT/$APPNAME.exe"
+
+# 4.5) 图标 + 版本信息塞进 exe
+#   Electron 官方的 exe 里带的是它自己的图标和 "Electron / GitHub, Inc." 版本信息，
+#   光改名不改资源，桌面快捷方式、任务管理器、卸载列表里全都还是 Electron 那只。
+#   以前只能靠 rcedit.exe + wine，mac 上跑不起来；现在用 resedit（纯 JS）直接改 PE 资源。
+node tools/win/rcedit.js "$OUT/$APPNAME.exe" "$OUT/.rcedit.tmp" \
+  build/icon.ico "$VER" "$TITLE" "$APPNAME.exe" || { echo "rcedit 失败（图标/版本信息没塞进去，包还能用）"; }
+[ -f "$OUT/.rcedit.tmp" ] && mv "$OUT/.rcedit.tmp" "$OUT/$APPNAME.exe"
+
+# 安装目录根上放一份 ico：快捷方式（含桌面那个）拿它当图标，不依赖 exe 资源
+cp build/icon.ico "$OUT/icon.ico"
 
 # 5) 便携版 zip（解压即用，不需要安装）
 PORTABLE="$ROOT/release/$APPNAME-$VER-win-x64.zip"
@@ -82,7 +95,7 @@ fi
 
 if [ -n "$MAKENSIS" ]; then
   SETUP="$ROOT/release/$APPNAME-$VER-win-x64-setup.exe"
-  "$MAKENSIS" -V2 -DVER="$VER" -DAPPNAME="$APPNAME" -DSRC="$OUT" -DOUT="$SETUP" \
+  "$MAKENSIS" -V2 -DVER="$VER" -DAPPNAME="$APPNAME" -DTITLE="$TITLE" -DSRC="$OUT" -DOUT="$SETUP" \
     -DICON="$ROOT/build/icon.ico" "$ROOT/tools/win/installer.nsi" | tail -4
   echo "   安装包 $(du -h "$SETUP" | cut -f1)  $SETUP"
   echo "$SETUP" > /tmp/bubu-win-setup-path

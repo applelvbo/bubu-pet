@@ -1,7 +1,7 @@
 {
   "name": "bubu-pet",
   "productName": "卜卜",
-  "version": "0.3.25",
+  "version": "0.3.26",
   "private": true,
   "description": "五月天卜卜形象的跨平台桌宠：呼吸待机、动一动、恶魔生气形态、点击念歌词。",
   "main": "electron/main.js",

@@ -62,6 +62,31 @@ function logError(msg) {
   if (process.env.PET_TRACE) console.log("ERR " + msg);
 }
 
+/* ---------- 更新日志 ----------
+   打包后的 Windows 版没有控制台，自动更新在用户机器上翻车时我们什么都看不到
+   （0.3.24 → 0.3.25 就是「提示装好了、人没回来、还是老版本」，全靠猜）。
+   下载、校验、起安装器、下次启动核版本，每一步都写进 userData/update.log，
+   出问题让用户把这个文件发过来就有据可查。攒过 64KB 就重开一份，不让它无限长。 */
+function logUpdate(line) {
+  try {
+    const p = path.join(app.getPath("userData"), "update.log");
+    try { if (fs.statSync(p).size > 64 * 1024) fs.unlinkSync(p); } catch { /* 没这个文件 */ }
+    fs.appendFileSync(p, `[${new Date().toISOString()}] ${line}\n`);
+  } catch { /* 写不进去不影响更新本身 */ }
+}
+
+/* 上次点了「下载并安装」后主进程是直接退出的，新版到底装上没有，只有这次启动才知道。
+   这里核一次版本号写进日志 —— 以后不用再靠肉眼判断「桌面是不是上个版本」。 */
+function checkPendingUpdate() {
+  const want = readState().pendingUpdate;
+  if (!want) return;
+  const now = appVersion();
+  logUpdate(want === now
+    ? `更新成功：${want}（${process.execPath}）`
+    : `更新没生效：期望 ${want}，实际 ${now}（${process.execPath}）`);
+  writeState({ pendingUpdate: "" });
+}
+
 /* 兜底：还有没拦住的主进程异常时只记日志，不弹那个灰框打断使用 */
 process.on("uncaughtException", (err) => {
   logError("uncaughtException: " + ((err && err.stack) || err));
@@ -1030,6 +1055,7 @@ async function downloadUpdate() {
   const parts = [];
   const totalMB = sizeMB(updateInfo.size);
   let lastTick = 0;
+  logUpdate(`开始下载 ${v}：${updateInfo.parts.length} 段 ${updateInfo.size || ""}，当前 ${appVersion()}`);
 
   try {
     const total = updateInfo.parts.length;
@@ -1065,24 +1091,27 @@ async function downloadUpdate() {
     tray?.setToolTip("我的卜卜");
 
     ta.track("update_download", { version: v, ok: true });
+    logUpdate(`下载完成 ${pkg} ${cache.fmt(joined.bytes)}${updateInfo.sha256 ? "（sha256 对上）" : ""}`);
     pushUpdate({ phase: "installing" });
     // PET_INSTALL_DRY=1 只走一遍流程不真装（自测用）
     const dry = process.env.PET_INSTALL_DRY === "1";
     const r = isWin
-      ? await installWin.installSilently(pkg, { dry })
+      ? await installWin.installSilently(pkg, { dry, log: logUpdate })
       : await install.installFromDmg(pkg, { dry });
     console.log(`[update] 安装结果：${r.method} ${r.ok ? "成功" : r.error}`);
+    logUpdate(`安装结果 method=${r.method} ok=${r.ok} ${r.error || ""}`);
     ta.track("update_install", { version: v, ok: !!r.ok, method: String(r.method || ""), error: String(r.error || "").slice(0, 120) });
 
     if (r.ok && r.method === "dry") {
       pushUpdate({ phase: "done" });          // 自测：走到这一步就算跑通
     } else if (r.ok && r.method === "auto") {
-      writeState({ updateSeen: v });
+      // pendingUpdate 是下次启动的「对账单」：新版起来第一件事就是核版本号写日志
+      writeState({ updateSeen: v, pendingUpdate: v });
       if (isWin) {
-        // Windows：安装器已经带起来了，它会把进程关掉再装，装完由那条 cmd 重新拉起
+        // Windows：安装器已经静默跑起来了，它会自己把新版本拉起来（installer.nsi）
         pushUpdate({ phase: "done" });
         console.log(`[update] 已交给安装器：${pkg}`);
-        setTimeout(() => { quitting = true; app.quit(); }, 700);
+        setTimeout(() => { quitting = true; app.quit(); }, 1200);
         return;
       }
       // 装完了就把安装包删掉：126MB 躺在「下载」里纯属占地方，攒几版就是几百兆。
@@ -1095,10 +1124,14 @@ async function downloadUpdate() {
     } else {
       // 装不进去就退回手动：把包装好打开，让用户自己装，别把人卡死在失败页。
       // 这条路径必须留着包，用户自己清理。
+      // 便携版最常见：更新器不能静默替换正在跑的自己。这里把「你跑的是哪一份」
+      // 直接写出来，不然装完之后桌面还是老的那只，人根本不知道发生了什么事。
       pushUpdate({
         phase: "error",
         error: isWin
-          ? `${r.error || "装不进去"}。安装包已经打开，双击按提示下一步就行`
+          ? (installWin.isPortable()
+            ? `现在跑的是便携版（${installWin.installDir()}），不能自己覆盖自己。安装包已经打开，装好后从桌面/开始菜单的「我的卜卜」启动，旧的文件夹可以删掉了`
+            : `${r.error || "装不进去"}。安装包已经打开，双击按提示下一步就行`)
           : `${r.error || "装不进去"}。安装包已经帮你打开，把「卜卜」拖进「应用程序」也一样`,
       });
       await shell.openPath(pkg);
@@ -1108,6 +1141,7 @@ async function downloadUpdate() {
   } catch (e) {
     tray?.setToolTip("我的卜卜");
     console.warn("[update] 下载失败", e && e.message);
+    logUpdate(`下载/校验失败：${(e && e.message) || e}`);
     ta.track("update_download", { version: v, ok: false, error: String((e && e.message) || "").slice(0, 120) });
     pushUpdate({ phase: "error", error: (e && e.message) || "网络出错，过会儿再试" });
   } finally {
@@ -1729,6 +1763,10 @@ app.whenReady().then(() => {
   app.on("did-become-active", goAccessory);   // 每次被激活再压一次，防后来被改回去
   // Windows 会带一条默认菜单栏（File / Edit …），点 Alt 就冒出来，跟桌宠不搭
   if (isWin) Menu.setApplicationMenu(null);
+  // 通知归属：不设这个，Windows 的 toast 没有身份，天气/更新提醒有时候干脆不弹。
+  // 用 exe 自己的路径当 AUMID，不需要额外注册开始菜单快捷方式。
+  if (isWin) { try { app.setAppUserModelId(process.execPath); } catch { /* 老系统没有就算了 */ } }
+  checkPendingUpdate();        // 上次更新装成没装成，这次启动才算得出来
   refreshCacheSize();          // 实测一遍走盘 1ms 都不到，先量好再建托盘，菜单里数字才是真的
     /* 使用统计先起：appId 没填（electron/ta-config.json）就整个模块静默，
        后面所有 ta.track 都是空调用，不产生任何网络请求。 */
