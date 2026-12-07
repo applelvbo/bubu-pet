@@ -80,7 +80,7 @@
   const REM = [["water", "喝水"], ["move", "起身动动"], ["toilet", "上厕所"]];
 
   let st = {
-    size: "m", reminders: [], soundOn: true, autostart: false,
+    size: "m", reminders: [], soundOn: true, autostart: false, analyticsOn: true,
     visible: true, cache: "清理缓存", update: "检查更新…",
     hasUpdate: false, updateVersion: "",
     every: { water: 45, move: 60, toilet: 90 }, nextAt: null,
@@ -158,6 +158,7 @@
     h += `<div class="hr"></div>`;
     h += row({ act: "toggle", ico: st.visible ? "👀" : "🙈", label: st.visible ? "收起卜卜" : "叫出卜卜" });
     h += `<div class="row" data-act="autostart"><span class="tick wide${st.autostart ? "" : " off"}">✓</span><span class="txt">开机自启</span></div>`;
+    h += `<div class="row" data-act="analytics"><span class="tick wide${st.analyticsOn ? "" : " off"}">✓</span><span class="txt">匿名统计</span></div>`;
     h += row({ act: "cache", label: st.cache });
     h += st.hasUpdate
       ? `<div class="row new" data-act="update">
@@ -210,6 +211,12 @@
       st.autostart = !st.autostart;
       render();
       bridge.act("autostart", st.autostart);
+      return;
+    }
+    if (act === "analytics") {
+      st.analyticsOn = !st.analyticsOn;
+      render();
+      bridge.act("analytics", st.analyticsOn);
       return;
     }
     if (act === "toggle") {

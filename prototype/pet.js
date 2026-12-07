@@ -538,9 +538,11 @@
     // 4 秒内第 5 下 → 生气
     if (clickTimes.length > 4 && state !== "angry") {
       clickTimes = [];
+      if (inApp) desk.track("pet_angry", { source: "combo" });
       setAngry(true);
       return;
     }
+    if (inApp) desk.track("pet_click", { combo: clickTimes.length, angry: state === "angry" });
 
     const r = pet.getBoundingClientRect();
     const ring = document.createElement("i");

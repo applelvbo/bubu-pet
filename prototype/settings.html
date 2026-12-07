@@ -153,6 +153,10 @@
       <div class="label">开机自启<small>开机后卜卜自己回来陪着你</small></div>
       <div class="switch" id="autostart"><i></i></div>
     </div>
+    <div class="row">
+      <div class="label">匿名统计<small>只记功能用了多少次，不含任何个人信息</small></div>
+      <div class="switch" id="analytics-on"><i></i></div>
+    </div>
   </div>
 
   <div class="card only-hide">
@@ -244,11 +248,11 @@
     setTimeout(() => {
       listeners.weather.forEach((cb) => cb(demoW));
       listeners.state.forEach((cb) => cb({
-        size: "m", autostart: true, reminders: ["water"], soundOn: true, weatherOn: true, version: "0.3.0",
+        size: "m", autostart: true, reminders: ["water"], soundOn: true, weatherOn: true, analyticsOn: true, version: "0.3.0",
       }));
     }, 200);
     return {
-      getState: () => Promise.resolve({ size: "m", autostart: false, reminders: [], soundOn: true, weatherOn: true, version: "0.3.0" }),
+      getState: () => Promise.resolve({ size: "m", autostart: false, reminders: [], soundOn: true, weatherOn: true, analyticsOn: true, version: "0.3.0" }),
       onState: (cb) => listeners.state.push(cb),
       onWeather: (cb) => listeners.weather.push(cb),
       setSize: (v) => console.log("demo setSize", v),
@@ -256,6 +260,7 @@
       setReminders: (v) => console.log("demo setReminders", v),
       setSoundOn: (v) => console.log("demo setSoundOn", v),
       setWeatherOn: (v) => console.log("demo setWeatherOn", v),
+      setAnalytics: (v) => console.log("demo setAnalytics", v),
       refreshWeather: (v) => console.log("demo refreshWeather", v),
       command: (v) => console.log("demo command", v),
       close: () => console.log("demo close"),
@@ -288,6 +293,7 @@
     if (typeof st.autostart === "boolean") $("#autostart").classList.toggle("on", st.autostart);
     if (typeof st.soundOn === "boolean") $("#sound-on").classList.toggle("on", st.soundOn);
     if (typeof st.weatherOn === "boolean") $("#weather-on").classList.toggle("on", st.weatherOn);
+    if (typeof st.analyticsOn === "boolean") $("#analytics-on").classList.toggle("on", st.analyticsOn);
     if (Array.isArray(st.reminders)) {
       const on = new Set(st.reminders);
       $$("#reminders [data-key]").forEach((row) => {
@@ -347,6 +353,7 @@
   toggle($("#autostart"), (on) => B.setAutostart(on));
   toggle($("#sound-on"), (on) => B.setSoundOn(on));
   toggle($("#weather-on"), (on) => B.setWeatherOn(on));
+  toggle($("#analytics-on"), (on) => B.setAnalytics?.(on));
 
   $$("#reminders [data-key]").forEach((row) => {
     toggle(row.querySelector(".switch"), () => {

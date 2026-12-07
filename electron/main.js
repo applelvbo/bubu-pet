@@ -15,6 +15,7 @@ const beats = require("./beats");
 const cache = require("./cache");
 const update = require("./update");
 const install = require("./install");
+const ta = require("./analytics");
 
 const appVersion = () => { try { return app.getVersion(); } catch { return "0.0.0"; } };
 
@@ -41,6 +42,7 @@ let cursorTimer = null;
 let remindTimer = null;
 let ignoring = null;
 let quitting = false;
+let errorsLogged = 0;   // 统计里 error_log 每个会话最多 20 条，别让同一个异常刷满
 
 /* ---------- 出错日志 ----------
    主进程里任何一个未捕获异常，Electron 都会弹「A JavaScript error occurred in the
@@ -51,6 +53,10 @@ function logError(msg) {
     const line = `[${new Date().toISOString()}] ${msg}\n`;
     fs.appendFileSync(path.join(app.getPath("userData"), "error.log"), line);
   } catch { /* 日志写不进去不影响运行 */ }
+  if (errorsLogged < 20) {
+    errorsLogged++;
+    ta.track("error_log", { message: String(msg).split("\n")[0].slice(0, 300) });
+  }
   if (process.env.PET_TRACE) console.log("ERR " + msg);
 }
 
@@ -476,6 +482,7 @@ function statePayload() {
     remindWindow: st.remindWindow !== false,   // 默认开
     soundOn: st.soundOn !== false,             // 提醒声音，默认开
     weatherOn: st.weatherOn !== false,         // 显示天气，默认开
+    analyticsOn: st.analyticsOn !== false,     // 匿名统计，默认开（托盘里有开关）
     version: appVersion(),
   };
 }
@@ -535,11 +542,13 @@ const todayKey = () => {
 async function showWeather(force = true, silent = false) {
   const d = await weather.fetchWeather({ force });
   if (!d.ok) {
+    ta.track("weather_show", { ok: false, error: String(d.error || "").slice(0, 80) });
     /* 唤醒那一下 Wi-Fi 常常还没连上，这种自动触发失败就别说，免得一天叫好几次 */
     if (!silent) win?.webContents.send("pet:command", `weather:没拿到天气（${d.error}），过会儿再试试～`);
     return null;
   }
   lastWeather = d;
+  ta.track("weather_show", { ok: true, city: d.city, temp: d.temp, desc: d.desc });
   win?.webContents.send("pet:command", `weather:${d.text}`);
   settingsWin?.webContents.send("settings:weather", d);
   return d;
@@ -636,6 +645,7 @@ function settingsPage(w, only) {
 
 function openSettings(opts = {}) {
   const only = opts.only === "weather" ? "weather" : "";
+  ta.track("settings_open", { only: only || "full" });
   if (settingsWin && !settingsWin.isDestroyed()) {
     // 已经开着：同一模式就只抬到前面；换了模式要重载页面并调整高度
     if (settingsWin.__only !== only) {
@@ -687,6 +697,7 @@ function openSettings(opts = {}) {
 /* ---------- 尺寸切换 ---------- */
 function applySize(key) {
   if (!SIZES[key] || !win) return;
+  ta.track("size_change", { size: key });
   stopPhysLoop();
   const { width, height } = windowSize(SIZES[key]);
   const b = win.getBounds();
@@ -928,6 +939,7 @@ async function checkUpdate({ manual = false, ui = false } = {}) {
 
   if (!m.ok) {
     console.warn("[update] 查更新失败：", m.reason);
+    ta.track("update_check", { manual, ok: false, reason: String(m.reason || "").slice(0, 80) });
     pushUpdate({ phase: "error", error: `连不上更新清单（${m.reason}）` });
     if (manual && !ui) new Notification({ title: "没查到更新", body: `连不上更新清单（${m.reason}），过会儿再试` }).show();
     refreshTrayMenus();
@@ -936,6 +948,12 @@ async function checkUpdate({ manual = false, ui = false } = {}) {
 
   const found = update.pickNewer(appVersion(), m.data);
   updateInfo = found;
+  ta.track("update_check", {
+    manual,
+    ok: true,
+    has_update: !!found,
+    version: found ? found.version : "",
+  });
 
   if (!found) {
     pushUpdate({ phase: "latest", latest: "", notes: [], size: "", error: "", checkedAt: Date.now() });
@@ -1041,10 +1059,12 @@ async function downloadUpdate() {
     }
     tray?.setToolTip("我的卜卜");
 
+    ta.track("update_download", { version: v, ok: true });
     pushUpdate({ phase: "installing" });
     // PET_INSTALL_DRY=1 只挂载看一眼包结构，不动 /Applications（自测用）
     const r = await install.installFromDmg(dmg, { dry: process.env.PET_INSTALL_DRY === "1" });
     console.log(`[update] 安装结果：${r.method} ${r.ok ? "成功" : r.error}`);
+    ta.track("update_install", { version: v, ok: !!r.ok, method: String(r.method || ""), error: String(r.error || "").slice(0, 120) });
 
     if (r.ok && r.method === "dry") {
       pushUpdate({ phase: "done" });          // 自测：拷到这一步就算跑通
@@ -1071,6 +1091,7 @@ async function downloadUpdate() {
   } catch (e) {
     tray?.setToolTip("我的卜卜");
     console.warn("[update] 下载失败", e && e.message);
+    ta.track("update_download", { version: v, ok: false, error: String((e && e.message) || "").slice(0, 120) });
     pushUpdate({ phase: "error", error: (e && e.message) || "网络出错，过会儿再试" });
   } finally {
     for (const f of parts) { try { fs.unlinkSync(f); } catch { /* 清不掉就算了 */ } }
@@ -1231,6 +1252,7 @@ function trayState() {
     every: Object.fromEntries(Object.entries(EVERY).map(([k, ms]) => [k, Math.round(ms / 60_000)])),
     nextAt: active.length ? Math.min(...active.map((k) => beats.nextBeat(k, Date.now()))) : null,
     soundOn: st.soundOn !== false,
+    analyticsOn: st.analyticsOn !== false,
     autostart: app.getLoginItemSettings().openAtLogin,
     visible: !!(win && !win.isDestroyed() && win.isVisible()),
     cache: cacheLabel(),
@@ -1259,9 +1281,10 @@ function placeTrayMenu() {
   trayMenuWin.setBounds({ x, y, width: w, height: h });
 }
 
-function openTrayMenu() {
+function openTrayMenu(source = "tray") {
   // 点托盘图标关掉面板后，mouseup 还会补一个 click 事件；260ms 内的这一下算「关」
   if (Date.now() - trayClosedAt < 260) return;
+  ta.track("tray_open", { source });
   if (trayMenuWin && !trayMenuWin.isDestroyed()) {
     placeTrayMenu();
     trayMenuWin.show();
@@ -1344,6 +1367,7 @@ ipcMain.on("tray:close", () => closeTrayMenu());
 ipcMain.on("tray:act", (_e, msg) => {
   const { action, arg } = msg || {};
   const cmd = (c) => win?.webContents.send("pet:command", c);
+  ta.track("tray_action", { action: String(action || "").slice(0, 30), arg: arg === undefined ? "" : String(arg).slice(0, 30) });
 
   switch (action) {
     case "weather": showWeather(true); break;
@@ -1371,6 +1395,13 @@ ipcMain.on("tray:act", (_e, msg) => {
     case "autostart":
       app.setLoginItemSettings({ openAtLogin: !!arg });
       break;
+    case "analytics": {
+      const on = !!arg;
+      writeState({ analyticsOn: on });
+      ta.setEnabled(on);
+      broadcastState();
+      break;
+    }
     case "cache":
       (async () => {
         const freed = await clearCaches("tray");
@@ -1496,6 +1527,12 @@ ipcMain.on("pet:drag-end", () => {
 
   const b = bounds();
   const [wx] = win.getPosition();
+  ta.track("pet_drag", {
+    place: wx <= b.x + PHYS.SNAP ? "left" : wx >= b.maxX - PHYS.SNAP ? "right" : "free",
+    at_top: viewShift > 0,
+    x_pct: Math.round(((wx - b.x) / Math.max(1, b.maxX - b.x)) * 100),
+    vy: Math.round(v.vy || 0),
+  });
   /* 松手时贴着左右边就吸住 —— 贴着墙挂着，哪怕已经顶到菜单栏也不掉（往下贴着墙
      蹭的时候也一样挂着）。不贴边才交给重力。 */
   if (wx <= b.x + PHYS.SNAP) {
@@ -1537,7 +1574,7 @@ ipcMain.on("pet:size-changed", (_e, petW) => {
 /* ---------- 设置页 IPC ---------- */
 ipcMain.on("settings:open", () => openSettings());
 // 长按卜卜 = 打开状态栏那份列表（PC 上不再有单独的一页设置界面）
-ipcMain.on("pet:open-menu", () => openTrayMenu());
+ipcMain.on("pet:open-menu", () => openTrayMenu("long_press"));
 ipcMain.on("settings:close", () => { if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close(); });
 
 ipcMain.handle("settings:get-state", () => statePayload());
@@ -1546,12 +1583,14 @@ ipcMain.on("settings:set-size", (_e, key) => { if (SIZES[key]) applySize(key); }
 
 ipcMain.on("settings:set-autostart", (_e, on) => {
   app.setLoginItemSettings({ openAtLogin: !!on });
+  ta.track("switch_change", { key: "autostart", on: !!on });
   broadcastState();
   refreshTrayMenus();
 });
 
 ipcMain.on("settings:set-reminders", (_e, keys) => {
   const clean = (Array.isArray(keys) ? keys : []).filter((k) => EVERY[k]);
+  ta.track("switch_change", { key: "reminders", on: clean.length > 0, count: clean.length, list: clean.join(",") });
   writeState({ reminders: clean });
   win?.webContents.send("pet:command", `remind:${clean.join(",")}`);
   scheduleReminders();
@@ -1560,12 +1599,14 @@ ipcMain.on("settings:set-reminders", (_e, keys) => {
 });
 
 ipcMain.on("settings:set-sound", (_e, on) => {
+  ta.track("switch_change", { key: "sound", on: !!on });
   writeState({ soundOn: !!on });
   broadcastState();          // 渲染层从 state 里读 soundOn，不用单独发指令
   refreshTrayMenus();
 });
 
 ipcMain.on("settings:set-weather", (_e, on) => {
+  ta.track("switch_change", { key: "weather", on: !!on });
   writeState({ weatherOn: !!on });
   broadcastState();
   // 刚打开就立刻拉一次，别让人对着空卡片等
@@ -1574,6 +1615,21 @@ ipcMain.on("settings:set-weather", (_e, on) => {
 
 ipcMain.on("settings:refresh-weather", (_e, force) => {
   weatherForSettings(!!force);
+});
+
+/* 匿名统计开关（设置页和托盘菜单同一份状态） */
+ipcMain.on("settings:set-analytics", (_e, on) => {
+  writeState({ analyticsOn: !!on });
+  ta.setEnabled(!!on);
+  broadcastState();
+  refreshTrayMenus();
+});
+
+/* 桌宠窗口里的小动作（点了几下、生气、念歌词）自己报不上来，走这里转给统计 */
+ipcMain.on("pet:track", (_e, name, props) => {
+  if (typeof name !== "string" || !name) return;
+  const ok = props && typeof props === "object" ? props : {};
+  ta.track(name.slice(0, 40), ok);
 });
 
 ipcMain.on("settings:command", (_e, cmd) => {
@@ -1618,6 +1674,7 @@ function goAccessory() {
 }
 
 let dockGuard = null;
+let flushStarted = false;   // 退出时只跑一次统计 flush，避免 app.quit() 自我循环
 /** 从启动台 / open -a 启动时，LaunchServices 会在 App 起来之后又把它设回前台应用，
     Dock 里就冒出卜卜图标。单次 hide 和补两刀都会被覆盖，所以按 1 秒一次自检
     isVisible，压到真的隐藏为止（最多 12 秒），成功就立刻停，不留常驻定时器。 */
@@ -1643,6 +1700,21 @@ app.whenReady().then(() => {
   keepAccessory();
   app.on("did-become-active", goAccessory);   // 每次被激活再压一次，防后来被改回去
   refreshCacheSize();          // 实测一遍走盘 1ms 都不到，先量好再建托盘，菜单里数字才是真的
+    /* 使用统计先起：appId 没填（electron/ta-config.json）就整个模块静默，
+       后面所有 ta.track 都是空调用，不产生任何网络请求。 */
+    {
+      const disp = screen.getPrimaryDisplay();
+      ta.init({
+        dir: app.getPath("userData"),
+        version: appVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        locale: app.getLocale(),
+        screenW: disp.size.width,     // 物理分辨率，不是 workArea：菜单栏/Dock 不该影响这个数
+        screenH: disp.size.height,
+        analyticsOn: readState().analyticsOn !== false,
+      });
+    }
     createWindow();
     buildTray();
     // 自测钩子：把发给桌宠窗口的指令打印出来，用来验证「点开关不会顺手弹提醒」
@@ -1700,13 +1772,20 @@ app.whenReady().then(() => {
     if (!isMac || quitting) app.quit();
   });
 
-  app.on("before-quit", () => {
+  app.on("before-quit", (e) => {
     quitting = true;
     clearInterval(remindTimer);
     clearInterval(cleanTimer);
     clearInterval(memTimer);
     clearInterval(updateTimer);
     clearTimeout(tomorrowTimer);
+    /* 统计最后一批得在退出前发出去：主进程一退，没发完的请求直接断。
+       最多等 1.2 秒，网络不顺也不拖住退出；发不出去的留在 ta-queue.jsonl 下次补。 */
+    if (ta.enabled && !flushStarted) {
+      flushStarted = true;
+      e.preventDefault();
+      ta.close(1200).finally(() => app.quit());
+    }
   });
   app.on("will-quit", () => globalShortcut.unregisterAll());
 }
