@@ -1395,7 +1395,7 @@ ipcMain.on("tray:act", (_e, msg) => {
     case "autostart":
       app.setLoginItemSettings({ openAtLogin: !!arg });
       break;
-    case "analytics": {
+    case "analytics": {   /* 托盘里已去掉这行，留着兜住旧版面板的点击 */
       const on = !!arg;
       writeState({ analyticsOn: on });
       ta.setEnabled(on);
