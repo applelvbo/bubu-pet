@@ -41,6 +41,9 @@
   /* ---------- 尺寸：大 / 中 / 小 ---------- */
   const SIZES = { s: 85, m: 108, l: 133 };   // 画布宽度：大中小
   let sizeKey = "m";
+  /* 窗口顶被菜单栏钳住之后，主进程把「多出来的拖动量」发过来，画布在窗口里继续上移，
+     最多上移「气泡位 + 头顶透明带」——再往上叶子就贴住菜单栏了。 */
+  let shift = 0;
 
   function setSize(key, notify = true) {
     if (!SIZES[key]) return;
@@ -119,9 +122,12 @@
     bubble.style.fontSize = "";
     let size = 12.6;
     for (let i = 0; i < 6; i++) {
-      // 气泡统一在头顶往上长，盯的是顶边别出窗口上沿
+      // 气泡在头顶时往上长、盯上沿；被顶到菜单栏后翻到脚下、往下长，盯下沿
+      const below = bubble.classList.contains("below");
       const r = bubble.getBoundingClientRect();
-      const fits = r.bottom - bubble.offsetHeight >= 2;
+      const fits = below
+        ? r.top + bubble.offsetHeight <= window.innerHeight - 2
+        : r.bottom - bubble.offsetHeight >= 2;
       if (fits) break;
       size -= 0.4;
       bubble.style.fontSize = size + "px";
@@ -513,8 +519,10 @@
       y = r.top;
     } else if (inApp) {
       x = Math.round((vw - w) / 2);
-      /* 贴窗口底，上方 124px 留给气泡。顶部不做吸附换布局，永远这一套。 */
-      y = Math.round(vh - h - 6);
+      /* 平时贴窗口底，上方 124px 留给气泡。被拖到菜单栏时 shift > 0：
+         画布在窗口里继续往上顶，顶到「叶子贴住菜单栏」为止（不吸附、不换布局）。 */
+      const base = Math.round(vh - h - 6);
+      y = base - Math.min(shift, base + Math.round((h * 89) / 420));
     } else {
       // 浏览器预览：窄窗（≈真实窗口 264 宽）按 App 那套居中贴底摆，
       // 否则气泡以宠物为中心却偏到右边，会顶出窗口右缘（截图时看着像被裁）
@@ -527,6 +535,20 @@
 
   requestAnimationFrame(() => requestAnimationFrame(layout));
   window.addEventListener("resize", layout);
+
+  /* 主进程算好的窗口内位移；顺带决定气泡在头顶还是脚下。
+     阈值带滞回：往上顶到 44px 翻到脚下，收回到 12px 以内翻回头顶，免得在边界上抖。 */
+  function setShift(px) {
+    const h = pet.offsetHeight || 301;
+    const vh = document.documentElement.clientHeight;
+    const cap = Math.round(vh - h - 6) + Math.round((h * 89) / 420);
+    const v = Math.max(0, Math.min(Math.round(px), Math.max(0, cap)));
+    if (v === shift) return;
+    shift = v;
+    const below = bubble.classList.contains("below") ? v > 12 : v > 44;
+    bubble.classList.toggle("below", below);
+    layout();
+  }
 
   /* ---------- 桌面版桥接 ---------- */
   if (inApp) {
@@ -547,6 +569,7 @@
       if (cmd === "cheer") showCheer();
       if (cmd === "angry") setAngry(state !== "angry");
       if (cmd.startsWith("size:")) setSize(cmd.slice(5), false);
+      if (cmd.startsWith("shift:")) setShift(Number(cmd.slice(6)) || 0);
       // 天气：主进程拼好三行文本发过来，一次性贴出来（不打字机），挂 1 分钟
       if (cmd.startsWith("weather:")) say(cmd.slice(8), false, true, 60000);
       // 物理回调：落地（撒烟尘/眨眼/砸得狠颤一下）+ 贴边（眼神往中间瞟）
@@ -588,6 +611,8 @@
 
   /* ---------- 启动 ---------- */
   setSize(params.get("size") || "m", false);
+  // 预览用：?shift=150 直接摆成「被顶到菜单栏」的样子（气泡在脚下）
+  if (params.get("shift")) setShift(Number(params.get("shift")) || 0);
   if (params.get("angry") === "1") setTimeout(() => setAngry(true), 300);
   if (params.get("say") === "1") setTimeout(() => say(nextLine("idle")), 400);
   // 预览用：?weather=1 直接贴一段天气气泡（没主进程时也能看排版）

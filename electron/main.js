@@ -61,6 +61,9 @@ let phys = null;         // 运行中的物理体
 let physTimer = null;    // 逐帧循环句柄
 let lastDragPoint = null; // 拖动采样：{x,y,t}
 let dragVel = null;       // 拖动采样速度：{vx,vy}
+let viewShift = 0;        // 宠物在窗口里被顶上去多少 px（顶到菜单栏时 > 0）
+let shiftTimer = null;    // 松手后把 viewShift 收回去的动画句柄
+let dragShift0 = 0;       // 这次拖动开始时的 viewShift
 
 /* ---------- 窗口尺寸换算：宠物画布 300×420 ----------
    高度 = 画布高 + BUBBLE_ROOM（一块气泡空间，平时在上方；贴到天花板时翻到下方）。
@@ -271,7 +274,8 @@ function springStep(body, dt) {
 function savePos() {
   if (!win) return;
   const [wx, wy] = win.getPosition();
-  writeState({ x: wx, y: wy });
+  // shift 一起存：窗口停在菜单栏时，宠物在窗口里还被顶上去了多少，重启要还原
+  writeState({ x: wx, y: wy, shift: viewShift });
 }
 
 /* ---------- 状态存取 ---------- */
@@ -349,6 +353,9 @@ function createWindow() {
     const on = Array.isArray(st.reminders) ? st.reminders.join(",") : "";
     if (on) win.webContents.send("pet:command", `remind:${on}`);
     broadcastState();
+    /* 上次是挂在菜单栏上的（窗口顶就在 workArea.y），把窗口内的位移也还原，
+       否则重启后宠物会莫名往下掉一大截。等页面脚本就绪再发，不然收不到。 */
+    setShift(readState().shift || 0);
     // 开场白说完再把今天的天气挂上去（每天只挂一次）
     setTimeout(autoWeatherOnce, 4200);
   });
@@ -1305,9 +1312,30 @@ ipcMain.on("pet:ignore", (_e, shouldIgnore) => {
   win.setIgnoreMouseEvents(!!shouldIgnore, { forward: true });
 });
 
+/* ---------- 顶部：窗口被菜单栏钳住之后，宠物在窗口里继续往上走 ----------
+   macOS 不让窗口越过菜单栏（y 设负数会被系统推回来），所以「拖到顶」以前做的是
+   磁吸 + 整只换布局，手感像被吸住。现在改成：窗口照旧钳在 workArea.y，
+   多出来的那一段拖动量转成窗口内部的位移发给页面（shift），宠物 1:1 跟手往上走，
+   直到叶子贴住菜单栏为止。没有磁吸、没有跳变、也不会「拖到一半拖不动」。 */
+function maxShift() {                       // 画布能在窗口里上移的上限 = 头顶透明带 + 气泡位
+  if (!win || win.isDestroyed()) return 0;
+  const [, h] = win.getSize();
+  const petH = h - BUBBLE_ROOM;
+  return Math.max(0, h - petH - 6 + Math.round((petH * 89) / 420));
+}
+function setShift(px) {
+  const v = Math.max(0, Math.min(Math.round(px), maxShift()));
+  if (v === viewShift) return;
+  viewShift = v;
+  if (win && !win.isDestroyed()) win.webContents.send("pet:command", `shift:${v}`);
+}
+
 ipcMain.on("pet:drag-start", () => {
   if (!win) return;
   stopPhysLoop();                 // 抓住就停下所有飞行
+  clearInterval(shiftTimer);      // 抓住的那一刻停止「剥离」，位移跟着这次拖动走
+  shiftTimer = null;
+  dragShift0 = viewShift;
   const c = screen.getCursorScreenPoint();
   const [wx, wy] = win.getPosition();
   dragOffset = { x: c.x - wx, y: c.y - wy };
@@ -1323,6 +1351,8 @@ ipcMain.on("pet:drag-move", () => {
   let nx = Math.round(c.x - dragOffset.x);
   let ny = Math.round(c.y - dragOffset.y);
   nx = Math.max(b.x, Math.min(nx, b.maxX));
+  // 窗口顶被菜单栏钳住之后，剩下那段拖动量交给窗口内部的位移，宠物继续跟手往上
+  const overTop = Math.max(0, b.y - ny);
   ny = Math.max(b.y, Math.min(ny, b.maxY - PHYS.FLOOR_MARGIN));
 
   // 采样速度（最近一次移动的瞬时速度）
@@ -1345,7 +1375,14 @@ ipcMain.on("pet:drag-move", () => {
   if (nx >= b.maxX - snap) nx = b.maxX;
   if (ny >= b.maxY - PHYS.FLOOR_MARGIN - snap) ny = b.maxY - PHYS.FLOOR_MARGIN;
 
+  /* 归一化：窗口离顶还有余量时，把这部分位移还给窗口本身 —— 宠物在屏幕上的位置
+     一个像素都不变，但 shift 归零，之后的落地/松手回到常规布局。 */
+  let sh = dragShift0 + overTop;
+  if (ny - sh >= b.y) { ny -= sh; sh = 0; }
+  dragShift0 = sh;                       // 归一化后按新的基准继续跟手
+
   win.setPosition(nx, ny, false);
+  setShift(sh);
 });
 
 ipcMain.on("pet:drag-end", () => {
@@ -1354,6 +1391,13 @@ ipcMain.on("pet:drag-end", () => {
   dragOffset = null;
   lastDragPoint = null;
   if (!win) return;
+
+  // 松手时还挂在菜单栏上（窗口顶被钳住、宠物在窗口里被顶上去）：
+  // 就停在那儿，不掉下来也不弹回去 —— 拖哪停哪。
+  if (viewShift > 0) {
+    savePos();
+    return;
+  }
 
   const b = bounds();
   const [wx] = win.getPosition();
