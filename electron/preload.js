@@ -3,8 +3,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 /* 宠物窗口用的桥 */
 contextBridge.exposeInMainWorld("petDesktop", {
-  dragStart: () => ipcRenderer.send("pet:drag-start"),
-  dragMove: () => ipcRenderer.send("pet:drag-move"),
+  dragStart: (pt) => ipcRenderer.send("pet:drag-start", pt),
+  dragMove: (pt) => ipcRenderer.send("pet:drag-move", pt),
   dragEnd: () => ipcRenderer.send("pet:drag-end"),
   setIgnore: (v) => ipcRenderer.send("pet:ignore", v),
   resize: (petWidth) => ipcRenderer.send("pet:size-changed", petWidth),

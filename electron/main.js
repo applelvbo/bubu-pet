@@ -40,6 +40,7 @@ let settingsWin = null;
 let tray = null;
 let lastWeather = null;   // 最近一次拿到的天气，设置页直接复用，不重复请求
 let dragOffset = null;
+let useEventCoords = false;   // 拖动是否改用页面事件自带的屏幕坐标（见 drag-start）
 let cursorTimer = null;
 let remindTimer = null;
 let ignoring = null;
@@ -87,6 +88,24 @@ function checkPendingUpdate() {
   writeState({ pendingUpdate: "" });
 }
 
+/* 拖动诊断：每次抓起/松手各记一行（窗口位置、窗口尺寸、workArea、shift、缩放比）。
+   Windows 上「越拖越矮 / 掉到屏幕下面」这类问题光看代码猜不出来，有这几行就能对账：
+   窗口尺寸有没有变、workArea 是多少、松手时到底停在哪。只在真拖的时候写。 */
+function logDrag(tag) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    const p = path.join(app.getPath("userData"), "drag.log");
+    try { if (fs.statSync(p).size > 32 * 1024) fs.unlinkSync(p); } catch { /* 还没这个文件 */ }
+    const d = screen.getPrimaryDisplay();
+    const [w, h] = win.getSize();
+    const [wx, wy] = win.getPosition();
+    fs.appendFileSync(p,
+      `[${new Date().toISOString()}] ${tag} win=${wx},${wy} size=${w}x${h} `
+      + `wa=${d.workArea.x},${d.workArea.y},${d.workArea.width}x${d.workArea.height} `
+      + `scale=${d.scaleFactor} shift=${viewShift} size=${sizeKeyNow}\n`);
+  } catch { /* 日志写不进去不影响拖动 */ }
+}
+
 /* 兜底：还有没拦住的主进程异常时只记日志，不弹那个灰框打断使用 */
 process.on("uncaughtException", (err) => {
   logError("uncaughtException: " + ((err && err.stack) || err));
@@ -121,13 +140,20 @@ const PHYS = {
   AIR: 0.55,           // 横向空气阻力系数
   FRICTION: 7,         // 地面摩擦系数
   SNAP: 26,            // 贴边吸附像素
-  FLOOR_MARGIN: -15,   // 底部偏移：负值=落地时窗口底探到 Dock 上沿下方，让身体更贴近 Dock（约半个缨子高度）
+  /* 底部偏移：负值=落地时窗口底探到 Dock 上沿下方，让身体更贴近 Dock（约半个缨子高度）。
+     mac 的 Dock 是半透明的，脚探进去一点更好看；Windows 的任务栏是不透明的，
+     照搬这个 -15 的结果就是「脚被任务栏吃掉、看起来掉到屏幕下面去了」，所以 Win 上取 0。*/
+  FLOOR_MARGIN: isWin ? 0 : -15,
 };
 let phys = null;         // 运行中的物理体
 let physTimer = null;    // 逐帧循环句柄
 let lastDragPoint = null; // 拖动采样：{x,y,t}
 let dragVel = null;       // 拖动采样速度：{vx,vy}
 let viewShift = 0;        // 宠物在窗口里被顶上去多少 px（顶到菜单栏时 > 0）
+/* 当前尺寸档（s/m/l）。bounds() 每帧都要用它算左右留白，以前是每帧 readState() 读一次
+   pet-state.json —— 物理循环 60fps、拖动时每个 pointermove 都要走一次同步读盘，
+   Windows 上还叠了 Defender 扫描，拖动一卡一卡的「跳动」有一半是这么来的。 */
+let sizeKeyNow = "m";
 
 /* ---------- 窗口尺寸换算：宠物画布 300×420 ----------
    高度 = 画布高 + BUBBLE_ROOM（一块气泡空间，平时在上方；贴到天花板时翻到下方）。
@@ -152,8 +178,7 @@ function windowSize(petW) {
 function bounds() {
   const wa = screen.getPrimaryDisplay().workArea;
   const [w, h] = win ? win.getSize() : [264, 300];
-  const st = readState();
-  const petW = SIZES[st.size] || SIZES.m;          // 当前宠物画布宽
+  const petW = SIZES[sizeKeyNow] || SIZES.m;        // 当前宠物画布宽
   const sidePad = Math.round((w - petW) / 2) + Math.round(petW * 0.107);  // 窗口左右留白 + 画布内透明边(32/300)
   /* 天花板 = 菜单栏下沿。窗口顶不能再往上探了：macOS 会把窗口钳在 workArea.y，
      y 设成负数只会被系统默默推回来。
@@ -394,14 +419,20 @@ function createWindow() {
     ? new URLSearchParams(process.env.PET_SMOKE_QUERY).get("size")
     : null;
   const petW = SIZES[querySize] || SIZES[st.size] || SIZES.m;
+  sizeKeyNow = SIZES[querySize] ? querySize : (SIZES[st.size] ? st.size : "m");
   const { width, height } = windowSize(petW);
   const { workArea } = screen.getPrimaryDisplay();
-  const x = Number.isFinite(st.x) ? st.x : workArea.x + workArea.width - width - 12;
+  const sidePad = Math.round((width - petW) / 2) + Math.round(petW * 0.107);
+  const rawX = Number.isFinite(st.x) ? st.x : workArea.x + workArea.width - width - 12;
+  // 左右也不许越过「宠物本体贴边」那条线：老 state 里的坐标可能是窗口越界存的
+  const x = Math.max(workArea.x - sidePad, Math.min(rawX, workArea.x + workArea.width - width + sidePad));
   // 底部对齐 workArea 上沿（Mac 上就是 Dock 上沿）；存过位置的沿用存的，
   // 但要按「新窗口高度」再夹一次：BUBBLE_ROOM 加高后窗口上边长高 52px，
   // 老 state 里的 y 直接沿用会让窗口底边掉到 Dock 下面，宠物跟着沉下去半截。
+  // 上下都要夹：既不能高于天花板，也不能沉到屏幕下面（0.3.26 之前只夹了上界，
+  // 存坏一次的坐标会被一直沿用，重启也回不来）。
   const bottomY = workArea.y + workArea.height - height - PHYS.FLOOR_MARGIN;
-  const y = Math.min(Number.isFinite(st.y) ? st.y : bottomY, bottomY);
+  const y = Math.max(workArea.y, Math.min(Number.isFinite(st.y) ? st.y : bottomY, bottomY));
 
   win = new BrowserWindow({
     width,
@@ -726,6 +757,7 @@ function applySize(key) {
   if (!SIZES[key] || !win) return;
   ta.track("size_change", { size: key });
   stopPhysLoop();
+  sizeKeyNow = key;                 // bounds() 靠它算左右留白，先换再算
   const { width, height } = windowSize(SIZES[key]);
   const b = win.getBounds();
   const cx = b.x + b.width / 2;
@@ -1515,6 +1547,8 @@ function maxShift() {                       // 画布能在窗口里上移的上
   if (!win || win.isDestroyed()) return 0;
   const [, h] = win.getSize();
   const petH = h - BUBBLE_ROOM;
+  /* = 宠物头顶那段透明带（画布 89/420）+ 上面一整块气泡位。
+     顶到这个数时，宠物「看得见的头顶」正好贴在窗口顶上 —— 再多就把头切掉了。 */
   return Math.max(0, h - petH - 6 + Math.round((petH * 89) / 420));
 }
 /* 「虚拟窗口位置」= 窗口 y 减掉窗口内位移，也就是宠物在屏幕上真正所处的那一格位置。
@@ -1532,22 +1566,31 @@ function setShift(px) {
   if (win && !win.isDestroyed()) win.webContents.send("pet:command", `shift:${v}`);
 }
 
-ipcMain.on("pet:drag-start", () => {
+ipcMain.on("pet:drag-start", (_e, pt) => {
   if (!win) return;
   stopPhysLoop();                 // 抓住就停下所有飞行
   dragVel = null;                 // 每次重新抓都清零，别沿用上一次拖动留下的速度
   const c = screen.getCursorScreenPoint();
   const [wx] = win.getPosition();
+  /* 页面事件里带的 screenX/screenY 就是事件发生那一刻的光标位置，比主进程收到 IPC
+     再去问一次光标要准 —— Windows 上隔了这一次 IPC（以前还夹着一次读盘），
+     窗口就总是慢半拍，拖起来一格一格地跳。只在两边对得上（位置接近）时才启用：
+     万一哪个平台 screenX 给的是物理像素而不是 DIP，这里会退回老路子，不会跑飞。 */
+  useEventCoords = !!pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)
+    && Math.abs(pt.x - c.x) <= 24 && Math.abs(pt.y - c.y) <= 24;
   // 抓取点和「虚拟位置」对齐，宠物就不会在抓起来的瞬间上下跳一下
   dragOffset = { x: c.x - wx, y: c.y - virtualY() };
   lastDragPoint = { x: c.x, y: c.y, t: Date.now() };
   win.setIgnoreMouseEvents(false);
   ignoring = false;
+  logDrag("start");
 });
 
-ipcMain.on("pet:drag-move", () => {
+ipcMain.on("pet:drag-move", (_e, pt) => {
   if (!win || !dragOffset) return;
-  const c = screen.getCursorScreenPoint();
+  const c = (useEventCoords && pt && Number.isFinite(pt.x) && Number.isFinite(pt.y))
+    ? pt
+    : screen.getCursorScreenPoint();
   const b = bounds();
   let nx = Math.round(c.x - dragOffset.x);
   const vy = Math.round(c.y - dragOffset.y);     // 虚拟位置：宠物该在的窗口高度
@@ -1589,6 +1632,7 @@ ipcMain.on("pet:drag-end", () => {
 
   const b = bounds();
   const [wx] = win.getPosition();
+  logDrag("end");
   ta.track("pet_drag", {
     place: wx <= b.x + PHYS.SNAP ? "left" : wx >= b.maxX - PHYS.SNAP ? "right" : "free",
     at_top: viewShift > 0,

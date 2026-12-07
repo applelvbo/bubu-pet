@@ -485,7 +485,8 @@
     originY = r.top;
     pet.classList.add("dragging");
     pet.setPointerCapture(e.pointerId);
-    if (inApp) desk.dragStart();
+    // 顺手把抓起来那一刻的屏幕坐标带过去：主进程不必再隔一次 IPC 去问光标在哪
+    if (inApp) desk.dragStart({ x: e.screenX, y: e.screenY });
     // 长按 0.8 秒 → 打开状态栏那份列表（PC 上不再有单独一页设置界面）
     clearTimeout(pressTimer);
     pressTimer = setTimeout(() => {
@@ -509,7 +510,7 @@
     const dy = e.clientY - startY;
     if (!moved && Math.hypot(dx, dy) > 4) { moved = true; clearTimeout(pressTimer); }
     if (!moved) return;
-    if (inApp) desk.dragMove();
+    if (inApp) desk.dragMove({ x: e.screenX, y: e.screenY });
     else setPos(originX + dx, originY + dy);
   });
 
