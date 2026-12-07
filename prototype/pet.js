@@ -41,7 +41,6 @@
   /* ---------- 尺寸：大 / 中 / 小 ---------- */
   const SIZES = { s: 85, m: 108, l: 133 };   // 画布宽度：大中小
   let sizeKey = "m";
-  let dockTop = false;   // 贴到天花板：画布上移吃掉头顶透明带，气泡翻到脚下
 
   function setSize(key, notify = true) {
     if (!SIZES[key]) return;
@@ -120,11 +119,9 @@
     bubble.style.fontSize = "";
     let size = 12.6;
     for (let i = 0; i < 6; i++) {
-      // 贴顶时气泡在脚下、往下长，要盯底边别出窗口下沿；平时往上长，盯顶边
+      // 气泡统一在头顶往上长，盯的是顶边别出窗口上沿
       const r = bubble.getBoundingClientRect();
-      const fits = dockTop
-        ? r.top + bubble.offsetHeight <= window.innerHeight - 2
-        : r.bottom - bubble.offsetHeight >= 2;
+      const fits = r.bottom - bubble.offsetHeight >= 2;
       if (fits) break;
       size -= 0.4;
       bubble.style.fontSize = size + "px";
@@ -516,10 +513,8 @@
       y = r.top;
     } else if (inApp) {
       x = Math.round((vw - w) / 2);
-      /* 平时贴窗口底，上方 124px 留给气泡；贴到天花板时反过来：
-         画布往上挪一个头顶透明带（body.png 顶端在 420 画布的 89 处），
-         叶子尖正好落在窗口顶 = 菜单栏下沿，气泡则翻到脚下。 */
-      y = dockTop ? -Math.round((h * 89) / 420) : Math.round(vh - h - 6);
+      /* 贴窗口底，上方 124px 留给气泡。顶部不做吸附换布局，永远这一套。 */
+      y = Math.round(vh - h - 6);
     } else {
       // 浏览器预览：窄窗（≈真实窗口 264 宽）按 App 那套居中贴底摆，
       // 否则气泡以宠物为中心却偏到右边，会顶出窗口右缘（截图时看着像被裁）
@@ -532,16 +527,6 @@
 
   requestAnimationFrame(() => requestAnimationFrame(layout));
   window.addEventListener("resize", layout);
-
-  /* 贴顶 / 落回：主进程判断窗口是不是顶到菜单栏，通知这里换布局。
-     只切两个状态，不做位移动画 —— 宠物本体在窗口里的位置一帧内换掉，
-     气泡方向跟着 CSS 的 .below 走。 */
-  function setDock(top) {
-    if (top === dockTop) return;
-    dockTop = top;
-    bubble.classList.toggle("below", top);
-    layout();
-  }
 
   /* ---------- 桌面版桥接 ---------- */
   if (inApp) {
@@ -564,8 +549,6 @@
       if (cmd.startsWith("size:")) setSize(cmd.slice(5), false);
       // 天气：主进程拼好三行文本发过来，一次性贴出来（不打字机），挂 1 分钟
       if (cmd.startsWith("weather:")) say(cmd.slice(8), false, true, 60000);
-      // 贴到天花板 / 落回地面：换画布位置，气泡跟着翻到脚下或头顶
-      if (cmd.startsWith("dock:")) setDock(cmd.slice(5) === "top");
       // 物理回调：落地（撒烟尘/眨眼/砸得狠颤一下）+ 贴边（眼神往中间瞟）
       if (cmd.startsWith("land:")) land(parseFloat(cmd.slice(5)) || 0);
       if (cmd.startsWith("stick:")) stick(parseInt(cmd.slice(6), 10) || 0);
@@ -605,8 +588,6 @@
 
   /* ---------- 启动 ---------- */
   setSize(params.get("size") || "m", false);
-  // 预览用：?dock=top 直接摆成「贴在菜单栏下沿」的样子（气泡在脚下）
-  if (params.get("dock") === "top") setDock(true);
   if (params.get("angry") === "1") setTimeout(() => setAngry(true), 300);
   if (params.get("say") === "1") setTimeout(() => say(nextLine("idle")), 400);
   // 预览用：?weather=1 直接贴一段天气气泡（没主进程时也能看排版）
