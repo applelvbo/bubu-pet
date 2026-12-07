@@ -213,6 +213,11 @@ function windowSize(petW) {
    macOS 上 workArea 底部就是 Dock 上沿，顶部是菜单栏下沿(y=30)。
    窗口已改小到≈宠物本体大小，所以窗口四边基本就是宠物本体四边，
    只需再补偿「宠物画布内部」的透明留白（素材 bbox 从画布 ~10% 处开始）。 */
+/* Windows 的屏幕顶边 10px 是「贴靠热区」：窗口顶一碰到 y=0，DWM 就把窗口
+   垂直拉满整屏（实测 264x243 被改成 268x816），宠物画布布局全乱 ——
+   这就是「往上拖七八次就没高度了」的真凶。窗口顶永远不进那条热区。 */
+const TOP_GUARD = isWin ? 10 : 0;
+
 function bounds(useSize) {
   /* 用「窗口所在那块屏」的工作区，而不是主屏。
      多显示器时主屏和当前屏分辨率/任务栏位置常常不一样，按主屏算出来的
@@ -233,7 +238,7 @@ function bounds(useSize) {
      顶部就是硬边界，不做吸附、也不换布局：拖到哪停哪。 */
   return {
     x: wa.x - sidePad,                             // 左墙：窗口可越界，让宠物本体左缘贴屏幕左
-    y: wa.y,                                       // 天花板：窗口顶 = 菜单栏下沿（硬钳制，无吸附）
+    y: wa.y + TOP_GUARD,                           // 天花板：Windows 上再留 10px 躲开贴靠热区
     maxX: wa.x + wa.width - w + sidePad,           // 右墙：宠物本体右缘贴屏幕右
     maxY: wa.y + wa.height - h,                    // 地面 = Dock 上沿（再留 FLOOR_MARGIN）
     snap: PHYS.SNAP,
@@ -288,6 +293,15 @@ function enforceGeometry(reason) {
     logGeo(reason, `位置 ${g.x},${g.y} → ${x},${y}`);
   }
 
+  /* 贴靠复原：窗口顶一碰到屏幕最上沿，Windows 的 DWM 就把窗口垂直拉满整屏
+     （VM 实测 264x243 → 268x816）。处于贴靠状态时 setBounds 根本拉不回来，
+     必须先 restore。这是「往上拖七八次就没高度」的真正元凶。 */
+  if (Math.abs(g.height - want.height) > 40 || Math.abs(g.width - want.width) > 40) {
+    try { win.restore(); } catch { /* 非最大化窗口上也允许调，别抛 */ }
+    logGeo(reason, `贴靠复原 ${g.width}x${g.height} → ${want.width}x${want.height}`);
+    return;
+  }
+
   /* 第二步是尺寸。飞行中不纠（窗口每帧都在动，setBounds 会和 setPosition 抢）；
      拖动中要纠 —— 0.3.31 之前「拖动中不管」正是累积的温床：
      每拖一次被外部吃掉一两像素没人管，七八次下来就成了「越拖越矮」。 */
@@ -327,6 +341,12 @@ function checkSizeWhileDrag() {
   if (Date.now() - dragSizeAt < 120) return;
   dragSizeAt = Date.now();
   const g = win.getBounds();
+  const want = windowSize(SIZES[sizeKeyNow] || SIZES.m);
+  if (Math.abs(g.height - want.height) > 40 || Math.abs(g.width - want.width) > 40) {
+    try { win.restore(); } catch { /* 非最大化窗口上也允许调 */ }
+    logGeo("drag", `拖动中贴靠复原 ${g.width}x${g.height}`);
+    return;
+  }
   if (Math.abs(g.width - sizeBase.width) < 2 && Math.abs(g.height - sizeBase.height) < 2) return;
   win.setBounds({
     x: g.x,
@@ -584,7 +604,7 @@ function createWindow() {
   // 上下都要夹：既不能高于天花板，也不能沉到屏幕下面（0.3.26 之前只夹了上界，
   // 存坏一次的坐标会被一直沿用，重启也回不来）。
   const bottomY = workArea.y + workArea.height - height - PHYS.FLOOR_MARGIN;
-  const y = Math.max(workArea.y, Math.min(Number.isFinite(st.y) ? st.y : bottomY, bottomY));
+  const y = Math.max(workArea.y + TOP_GUARD, Math.min(Number.isFinite(st.y) ? st.y : bottomY, bottomY));
 
   win = new BrowserWindow({
     width,
@@ -611,6 +631,13 @@ function createWindow() {
   });
 
   win.setAlwaysOnTop(true, "screen-saver");
+  /* 硬保险：把窗口尺寸上下限钉死。就算哪天又撞进 Windows 的贴靠热区，
+     DWM 也没法把它拉成 268x816 —— 尺寸上限卡在 520x420（最大档 264x310 还留了余量）。
+     TOP_GUARD 负责不撞进去，这里负责撞进去了也拉不动。 */
+  if (isWin) {
+    win.setMinimumSize(200, 200);
+    win.setMaximumSize(520, 420);
+  }
   if (isMac) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
   const query = { app: "1" };
