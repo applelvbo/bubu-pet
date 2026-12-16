@@ -145,3 +145,10 @@ clean_dmg_xattr() {
 clean_dmg_xattr && echo "   镜像里的签名是干净的（无 FinderInfo 碎屑）" || echo "   清属性没成，原包照发（拖进去也能跑）"
 
 echo "   产物 $(du -h "$DMG" | cut -f1)  $DMG"
+
+# 7) 同步到 Gitee 工程目录（固定名 bubu-pet-mac.dmg，不带版本号）
+#    跟移动端的 bubu-pet.apk 对齐：覆盖同一个文件，下载地址永远不变。
+#    没令牌 / 没网 / 设了 SYNC_SKIP=1 就跳过，不影响打包结果。
+#    注意：Gitee 对大于阈值的大文件 raw 链接要求登录，未登录直接访问可能 403。
+python3 "$ROOT/tools/sync-mac-repo.py" "$DMG" \
+  || echo "   ⚠️  Gitee 同步失败（包已生成，可稍后补跑：python3 tools/sync-mac-repo.py）"
