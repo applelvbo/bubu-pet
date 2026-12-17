@@ -1,5 +1,5 @@
 #!/bin/bash
-# 把 Mac 版 dmg 发到 Gitee Release，并更新更新清单 pc-mac-update.json
+# 把 Mac 版 dmg 发到 Gitee Release，并更新更新清单（arm64: pc-mac-update.json / x64: pc-mac-x64-update.json）
 #
 # 和移动端的 publish-gitee.command 一个思路，区别：
 #   · Gitee 单附件上限 100MB，而 dmg 有 126MB → 按 95MB 切成几段分别上传，
@@ -7,8 +7,14 @@
 #   · 清单里带 sha256，客户端拼完校验，防止下漏一段还以为装上了
 #
 # 用法：
-#   tools/publish-gitee-pc.command            # 版本取 package.json，没包就先打
+#   tools/publish-gitee-pc.command            # 版本取 package.json，架构默认 arm64
 #   tools/publish-gitee-pc.command 0.3.4      # 指定版本（会同步写 package.json）
+#   tools/publish-gitee-pc.command "" x64     # Intel 版：清单写到 pc-mac-x64-update.json
+#   tools/publish-gitee-pc.command 0.3.4 x64  # 指定版本 + x64
+#
+# 两种架构的更新清单是分开的：
+#   arm64（M 系列）→ pc-mac-update.json
+#   x64（Intel）  → pc-mac-x64-update.json
 #
 # 准备：令牌与仓库沿用移动端那份 —— mobile/.gitee-token、mobile/.gitee-repo
 # 更新说明写在 tools/release-notes-pc.txt，一行一条
@@ -26,23 +32,36 @@ PART_LIMIT=$((95 * 1024 * 1024))     # 留 5MB 余量给 100MB 硬上限
 say() { printf '%s\n' "$*"; }
 die() { printf '出错：%s\n' "$*" >&2; exit 1; }
 
-# ---------- 版本 ----------
+# ---------- 版本 / 架构 ----------
 VER="${1:-$(node -p "require('./package.json').version")}"
 [ -n "$VER" ] || die "读不到版本号"
+ARCH="${2:-${BUBU_ARCH:-arm64}}"
+case "$ARCH" in
+  arm64|x64) ;;
+  *) die "架构只支持 arm64 或 x64（收到 ${ARCH}）" ;;
+esac
 if [ "${1:-}" != "" ]; then
   node -e "
 const fs=require('fs');const p='package.json';const d=JSON.parse(fs.readFileSync(p,'utf8'));
 d.version=process.argv[1];fs.writeFileSync(p,JSON.stringify(d,null,2)+'\n');" "$VER"
   say "package.json 版本已写成 $VER"
 fi
-TAG="pc-${VER}"
-DMG="release/我的卜卜-${VER}-Mac-arm64.dmg"
-say "版本：${VER}　tag：${TAG}"
+if [ "$ARCH" = "arm64" ]; then
+  TAG="pc-${VER}"
+  MANIFEST_FILE="pc-mac-update.json"
+  ARCH_CN="Apple Silicon（M 系列）"
+else
+  TAG="pc-x64-${VER}"
+  MANIFEST_FILE="pc-mac-x64-update.json"
+  ARCH_CN="Intel（x64）"
+fi
+DMG="release/我的卜卜-${VER}-Mac-${ARCH}.dmg"
+say "版本：${VER}　架构：${ARCH}　tag：${TAG}　清单：${MANIFEST_FILE}"
 
 # ---------- 包 ----------
 if [ ! -f "$DMG" ]; then
   say "没有现成的包，先打一个…"
-  bash tools/pack-mac.command "$VER" || die "打包失败"
+  bash tools/pack-mac.command "$VER" "$ARCH" || die "打包失败"
 fi
 [ -f "$DMG" ] || die "找不到 ${DMG}"
 SIZE_MB=$(python3 -c "import os;print('%.1f' % (os.path.getsize('$DMG')/1048576.0))")
@@ -70,7 +89,7 @@ for f in "$WORK"/part.*; do
   n=$(basename "$f" | sed 's/part\.//')
   # 附件名固定用纯英文：更新器（Electron net.request）下载的是这个 URL，
   # 中文文件名会被 percent-encode，旧版客户端不一定吃得下。dmg 本身叫中文没关系。
-  target="$WORK/BubuPet-${VER}-Mac-arm64.dmg.part$((10#$n + 1))"
+  target="$WORK/BubuPet-${VER}-Mac-${ARCH}.dmg.part$((10#$n + 1))"
   mv "$f" "$target"
   PARTS+=("$target")
   say "  $(basename "$target")  $(python3 -c "import os;print('%.1f MB' % (os.path.getsize('$target')/1048576.0))")"
@@ -89,7 +108,7 @@ except Exception: print('')" 2>/dev/null)
 if [ -n "$REL_ID" ]; then
   say "Release ${TAG} 已存在（#${REL_ID}），复用"
 else
-  NOTES_BODY="我的卜卜 Mac 版 ${VER}（Apple Silicon）。dmg 超过 Gitee 单附件 100MB 上限，已切成多段（附件用英文名，客户端会自动拼接）；手动下载请按 part1、part2 顺序 cat 合并成 .dmg。"
+  NOTES_BODY="我的卜卜 Mac 版 ${VER}（${ARCH_CN}）。dmg 超过 Gitee 单附件 100MB 上限，已切成多段（附件用英文名，客户端会自动拼接）；手动下载请按 part1、part2 顺序 cat 合并成 .dmg。"
   REL=$(curl -sS -X POST "$API/repos/$REPO/releases" \
     --data-urlencode "access_token=$TOKEN" \
     --data-urlencode "tag_name=$TAG" \
@@ -178,11 +197,11 @@ except Exception: print('')")
       || die "创建 ${f} 失败"
   fi
 }
-put_file "pc-mac-update.json" "$MANIFEST"
+put_file "${MANIFEST_FILE}" "$MANIFEST"
 
 say ""
 say "完成。更新清单："
-say "  https://gitee.com/${REPO}/raw/master/pc-mac-update.json"
+say "  https://gitee.com/${REPO}/raw/master/${MANIFEST_FILE}"
 say "确认一下内容（等几秒 CDN 刷新）："
 sleep 3
-curl -sSL "https://gitee.com/${REPO}/raw/master/pc-mac-update.json?t=$(date +%s)" | head -30
+curl -sSL "https://gitee.com/${REPO}/raw/master/${MANIFEST_FILE}?t=$(date +%s)" | head -30

@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""把最新的 mac 安装包以固定名 bubu-pet-mac.dmg 同步到 Gitee 仓库根目录（覆盖）。
+"""把最新的 mac 安装包以固定名同步到 Gitee 仓库根目录（覆盖）。
 
 跟移动端的 bubu-pet.apk 是同一个思路：文件名不带版本号，永远指向最新版，
 对外链接固定不变，发新版只要覆盖它。
+
+文件名按架构区分：
+    arm64（M 系列）→ bubu-pet-mac.dmg（传 ...-Mac-arm64.dmg）
+    x64（Intel）  → bubu-pet-mac-x64.dmg（传 ...-Mac-x64.dmg）
 
 用法：
     python3 tools/sync-mac-repo.py [dmg路径]
@@ -89,10 +93,12 @@ def main():
         print("跳过：找不到 dmg 包")
         return 0
 
+    # 架构不同目标文件不同，别把 x64 包盖到 arm64 的固定名上
+    target_name = "bubu-pet-mac-x64.dmg" if "-x64" in os.path.basename(dmg) else TARGET_NAME
     size_mb = os.path.getsize(dmg) / 1048576.0
-    print("同步到 Gitee 工程目录：%s → %s（%.1f MB）" % (os.path.basename(dmg), TARGET_NAME, size_mb))
+    print("同步到 Gitee 工程目录：%s → %s（%.1f MB）" % (os.path.basename(dmg), target_name, size_mb))
 
-    url = "%s/repos/%s/contents/%s" % (API, repo, TARGET_NAME)
+    url = "%s/repos/%s/contents/%s" % (API, repo, target_name)
     b64 = base64.b64encode(open(dmg, "rb").read()).decode()
 
     got = api_call(url + "?" + urllib.parse.urlencode({"access_token": token}), {}, "GET")
@@ -111,7 +117,7 @@ def main():
     res = api_call(url, params, "PUT" if sha else "POST")
     if isinstance(res, dict) and ("content" in res or "sha" in res):
         print("完成。固定下载地址：")
-        print("  https://gitee.com/%s/raw/master/%s" % (repo, TARGET_NAME))
+        print("  https://gitee.com/%s/raw/master/%s" % (repo, target_name))
         return 0
     print("上传失败：%s" % (res,))
     return 1

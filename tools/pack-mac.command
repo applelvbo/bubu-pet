@@ -1,7 +1,10 @@
 #!/bin/bash
-# 卜卜 PC 端 · macOS arm64 离线打包（不联网，不依赖 electron-builder）
-# 用法：tools/pack-mac.command            → 版本取 package.json
-#      tools/pack-mac.command 0.3.1     → 指定版本（会同步写 package.json）
+# 卜卜 PC 端 · macOS 离线打包（不依赖 electron-builder）
+# 用法：tools/pack-mac.command                → 版本取 package.json，架构默认 arm64
+#      tools/pack-mac.command 0.3.1           → 指定版本（会同步写 package.json）
+#      tools/pack-mac.command "" x64          → 版本取 package.json，打 Intel(x64)
+#      tools/pack-mac.command 0.3.1 x64       → 指定版本 + x64
+#      tools/pack-mac.command 0.3.1 arm64     → 指定版本 + Apple Silicon（默认）
 #
 # 为什么不用 electron-builder：国内网络下它下完 electron 二进制后还会走 GitHub 源，
 # 600 秒超时（RequestError: Timeout awaiting 'request'），重试无用。见 memory 2026-12-04。
@@ -11,16 +14,21 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 VER="${1:-$(node -p "require('./package.json').version")}"
-STAGE="/tmp/bubu-stage"
+ARCH="${2:-${BUBU_ARCH:-arm64}}"
+case "$ARCH" in
+  arm64|x64) ;;
+  *) echo "架构只支持 arm64 或 x64（收到 ${ARCH}）" >&2; exit 1 ;;
+esac
+STAGE="/tmp/bubu-stage-$ARCH"
 # 正式名是「我的卜卜」：.app 文件名、启动台显示名、dmg 卷名都用它。
 # 只有数据目录还是 ~/Library/Application Support/卜卜（跟着 package.json 的 productName 走，
 # 那个不能改，一改位置/开关/天气缓存全丢），所以包名和 productName 是故意分开的。
 APPNAME="我的卜卜"
-APP="$ROOT/release/mac-arm64/$APPNAME.app"
-DMG="$ROOT/release/$APPNAME-$VER-Mac-arm64.dmg"
+APP="$ROOT/release/mac-$ARCH/$APPNAME.app"
+DMG="$ROOT/release/$APPNAME-$VER-Mac-$ARCH.dmg"
 ASAR="$ROOT/node_modules/.bin/asar"
 
-echo "== 打包 卜卜 $VER =="
+echo "== 打包 卜卜 ${VER}（${ARCH}） =="
 
 # 1) stage：按 package.json 的 files 白名单摆文件
 rm -rf "$STAGE"
@@ -51,9 +59,37 @@ console.log(a.listPackage('$ROOT/app.asar').length)" 2>/dev/null || echo '?')"
 if [ ! -f build/icon.icns ] && [ -f "$APP/Contents/Resources/icon.icns" ]; then
   cp "$APP/Contents/Resources/icon.icns" build/icon.icns
 fi
+
+# Electron 骨架按目标架构取：
+#   · 跟本机一致（arm64 机器上打 arm64）→ 直接用 node_modules 里现成的
+#   · 打 x64（Intel）→ 从镜像下同版本的 darwin-x64 zip，缓存在 release/.electron-cache
+ELECTRON_VER="$(node -p "require('./node_modules/electron/package.json').version")"
+HOST_ARCH="$(uname -m)"
+SRC_ELECTRON=""
+if [ "$ARCH" = "arm64" ] && [ "$HOST_ARCH" = "arm64" ]; then
+  SRC_ELECTRON="$ROOT/node_modules/electron/dist/Electron.app"
+else
+  ECACHE="$ROOT/release/.electron-cache"
+  EZIP="$ECACHE/electron-v${ELECTRON_VER}-darwin-${ARCH}.zip"
+  EDIR="$ECACHE/electron-v${ELECTRON_VER}-darwin-${ARCH}"
+  if [ ! -d "$EDIR/Electron.app" ]; then
+    mkdir -p "$ECACHE"
+    if [ ! -f "$EZIP" ]; then
+      echo "   下载 Electron ${ELECTRON_VER} darwin-${ARCH}（约 120MB，首次才下）…"
+      curl -fsSL --max-time 600 \
+        "https://cdn.npmmirror.com/binaries/electron/${ELECTRON_VER}/electron-v${ELECTRON_VER}-darwin-${ARCH}.zip" \
+        -o "$EZIP" || { echo "下载 Electron ${ARCH} 失败" >&2; exit 1; }
+    fi
+    rm -rf "$EDIR"; mkdir -p "$EDIR"
+    unzip -q "$EZIP" -d "$EDIR" || { echo "解压 Electron ${ARCH} 失败" >&2; exit 1; }
+  fi
+  SRC_ELECTRON="$EDIR/Electron.app"
+fi
+echo "   骨架架构：$(file "$SRC_ELECTRON/Contents/MacOS/Electron" | sed 's/.*: //')"
+
 rm -rf "$APP"
-mkdir -p "$ROOT/release/mac-arm64"
-cp -R node_modules/electron/dist/Electron.app "$APP"
+mkdir -p "$ROOT/release/mac-$ARCH"
+cp -R "$SRC_ELECTRON" "$APP"
 rm -f "$APP/Contents/Resources/default_app.asar"
 cp "$ROOT/app.asar" "$APP/Contents/Resources/app.asar"
 cp build/icon.icns "$APP/Contents/Resources/icon.icns"
@@ -100,7 +136,7 @@ plain_dmg() {
 rm -f "$DMG"
 
 if [ ! -f "$BG" ]; then
-  echo "   缺背景图 $BG，走朴素包"
+  echo "   缺背景图 ${BG}，走朴素包"
   plain_dmg
 else
   # dmgbuild 没装过就现装一份到 tools/.venv-dmg（不污染系统 python，进 .gitignore）

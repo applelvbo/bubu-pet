@@ -838,7 +838,13 @@ function startCacheGuard() {
 
    装的部分交给 install.js：挂载 dmg → ditto 到 /Applications → 覆盖 → 重启。 */
 // PET_UPDATE_URL 只是给自测用（指向本地 http 服务喂假清单），平时不用管
-const UPDATE_URL = process.env.PET_UPDATE_URL || "https://gitee.com/boblv/bubu-pet/raw/master/pc-mac-update.json";
+// 架构分开两份清单：M 系列(arm64) 走 pc-mac-update.json（历史沿用），Intel(x64) 走
+// pc-mac-x64-update.json —— 两种芯片的包不能混用，各自只看自己的版本。
+const UPDATE_URL = process.env.PET_UPDATE_URL || (
+  process.arch === "x64"
+    ? "https://gitee.com/boblv/bubu-pet/raw/master/pc-mac-x64-update.json"
+    : "https://gitee.com/boblv/bubu-pet/raw/master/pc-mac-update.json"
+);
 const UPDATE_EVERY = 24 * 60 * 60_000;      // 每天看一次
 const UPDATE_FIRST_DELAY = 45_000;          // 启动后 45 秒再看，让首帧和天气先跑
 const UPDATE_H = 430;                       // 更新窗口初始高度，页面量完内容会自己调
@@ -1050,7 +1056,7 @@ async function downloadUpdate() {
       parts.push(file);
     }
 
-    const dmg = path.join(app.getPath("downloads"), `我的卜卜-${v}-Mac-arm64.dmg`);
+    const dmg = path.join(app.getPath("downloads"), `我的卜卜-${v}-Mac-${process.arch}.dmg`);
     pushUpdate({ phase: "verifying", pct: 99 });
     const joined = await update.joinParts(parts, dmg);
     if (updateInfo.sha256) {
