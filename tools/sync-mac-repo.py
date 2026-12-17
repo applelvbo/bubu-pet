@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""把最新的 mac 安装包以固定名同步到 Gitee 仓库根目录（覆盖）。
+"""把最新的 mac 安装包以固定名同步到 Gitee 仓库 Releases/ 目录（覆盖）。
 
 跟移动端的 bubu-pet.apk 是同一个思路：文件名不带版本号，永远指向最新版，
 对外链接固定不变，发新版只要覆盖它。
 
 文件名按架构区分：
-    arm64（M 系列）→ bubu-pet-mac.dmg（传 ...-Mac-arm64.dmg）
-    x64（Intel）  → bubu-pet-mac-x64.dmg（传 ...-Mac-x64.dmg）
+    arm64（M 系列）→ Releases/bubu-pet-mac-arm64.dmg（传 ...-Mac-arm64.dmg）
+    x86（Intel，内部架构 x64）→ Releases/bubu-pet-mac-x86.dmg（传 ...-Mac-x86.dmg，旧名 -x64 也认）
 
 用法：
     python3 tools/sync-mac-repo.py [dmg路径]
@@ -27,7 +27,9 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 API = "https://gitee.com/api/v5"
-TARGET_NAME = "bubu-pet-mac.dmg"
+TARGET_NAME = "Releases/bubu-pet-mac-arm64.dmg"
+X86_NAME = "Releases/bubu-pet-mac-x86.dmg"
+LEGACY_NAME = "bubu-pet-mac.dmg"   # 根目录兼容旧链接（内容同 arm64 主包）
 
 
 def fold_token(path):
@@ -94,33 +96,42 @@ def main():
         return 0
 
     # 架构不同目标文件不同，别把 x64 包盖到 arm64 的固定名上
-    target_name = "bubu-pet-mac-x64.dmg" if "-x64" in os.path.basename(dmg) else TARGET_NAME
+    base = os.path.basename(dmg)
+    is_x86 = ("-x86" in base or "-x64" in base)
+    targets = [X86_NAME if is_x86 else TARGET_NAME]
+    # 兼容老路径：根目录的 bubu-pet-mac.dmg 曾是对外固定链，已迁到 Releases/，
+    # 根目录再留一份同内容副本，免得旧链接 404。x86 以前没在根目录放过，不用留。
+    if not is_x86:
+        targets.append(LEGACY_NAME)
     size_mb = os.path.getsize(dmg) / 1048576.0
-    print("同步到 Gitee 工程目录：%s → %s（%.1f MB）" % (os.path.basename(dmg), target_name, size_mb))
+    b64 = None
 
-    url = "%s/repos/%s/contents/%s" % (API, repo, target_name)
-    b64 = base64.b64encode(open(dmg, "rb").read()).decode()
+    for target_name in targets:
+        print("同步到 Gitee：%s → %s（%.1f MB）" % (base, target_name, size_mb))
+        url = "%s/repos/%s/contents/%s" % (API, repo, target_name)
+        if b64 is None:
+            b64 = base64.b64encode(open(dmg, "rb").read()).decode()
 
-    got = api_call(url + "?" + urllib.parse.urlencode({"access_token": token}), {}, "GET")
-    if "error" in got and got.get("error") not in (404,):
-        print("取现有文件失败：%s" % got)
+        got = api_call(url + "?" + urllib.parse.urlencode({"access_token": token}), {}, "GET")
+        if "error" in got and got.get("error") not in (404,):
+            print("取现有文件失败：%s" % got)
+            return 1
+        sha = got.get("sha", "") if isinstance(got, dict) else ""
+
+        params = {
+            "access_token": token,
+            "content": b64,
+            "message": "sync: latest macOS dmg (%s)" % target_name,
+        }
+        if sha:
+            params["sha"] = sha
+        res = api_call(url, params, "PUT" if sha else "POST")
+        if isinstance(res, dict) and ("content" in res or "sha" in res):
+            print("  完成：https://gitee.com/%s/raw/master/%s" % (repo, target_name))
+            continue
+        print("上传失败（%s）：%s" % (target_name, res))
         return 1
-    sha = got.get("sha", "") if isinstance(got, dict) else ""
-
-    params = {
-        "access_token": token,
-        "content": b64,
-        "message": "sync: latest macOS dmg (bubu-pet-mac.dmg)",
-    }
-    if sha:
-        params["sha"] = sha
-    res = api_call(url, params, "PUT" if sha else "POST")
-    if isinstance(res, dict) and ("content" in res or "sha" in res):
-        print("完成。固定下载地址：")
-        print("  https://gitee.com/%s/raw/master/%s" % (repo, target_name))
-        return 0
-    print("上传失败：%s" % (res,))
-    return 1
+    return 0
 
 
 if __name__ == "__main__":

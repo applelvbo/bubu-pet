@@ -1056,7 +1056,8 @@ async function downloadUpdate() {
       parts.push(file);
     }
 
-    const dmg = path.join(app.getPath("downloads"), `我的卜卜-${v}-Mac-${process.arch}.dmg`);
+    const dmgArch = process.arch === "x64" ? "x86" : process.arch;
+    const dmg = path.join(app.getPath("downloads"), `我的卜卜-${v}-Mac-${dmgArch}.dmg`);
     pushUpdate({ phase: "verifying", pct: 99 });
     const joined = await update.joinParts(parts, dmg);
     if (updateInfo.sha256) {

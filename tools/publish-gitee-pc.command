@@ -50,12 +50,14 @@ if [ "$ARCH" = "arm64" ]; then
   TAG="pc-${VER}"
   MANIFEST_FILE="pc-mac-update.json"
   ARCH_CN="Apple Silicon（M 系列）"
+  DMG_ARCH="arm64"
 else
   TAG="pc-x64-${VER}"
   MANIFEST_FILE="pc-mac-x64-update.json"
-  ARCH_CN="Intel（x64）"
+  ARCH_CN="Intel（x86）"
+  DMG_ARCH="x86"   # 对外文件名叫 x86，内部架构仍是 x64
 fi
-DMG="release/我的卜卜-${VER}-Mac-${ARCH}.dmg"
+DMG="release/我的卜卜-${VER}-Mac-${DMG_ARCH}.dmg"
 say "版本：${VER}　架构：${ARCH}　tag：${TAG}　清单：${MANIFEST_FILE}"
 
 # ---------- 包 ----------
@@ -89,7 +91,7 @@ for f in "$WORK"/part.*; do
   n=$(basename "$f" | sed 's/part\.//')
   # 附件名固定用纯英文：更新器（Electron net.request）下载的是这个 URL，
   # 中文文件名会被 percent-encode，旧版客户端不一定吃得下。dmg 本身叫中文没关系。
-  target="$WORK/BubuPet-${VER}-Mac-${ARCH}.dmg.part$((10#$n + 1))"
+  target="$WORK/BubuPet-${VER}-Mac-${DMG_ARCH}.dmg.part$((10#$n + 1))"
   mv "$f" "$target"
   PARTS+=("$target")
   say "  $(basename "$target")  $(python3 -c "import os;print('%.1f MB' % (os.path.getsize('$target')/1048576.0))")"

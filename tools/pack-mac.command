@@ -25,7 +25,9 @@ STAGE="/tmp/bubu-stage-$ARCH"
 # 那个不能改，一改位置/开关/天气缓存全丢），所以包名和 productName 是故意分开的。
 APPNAME="我的卜卜"
 APP="$ROOT/release/mac-$ARCH/$APPNAME.app"
-DMG="$ROOT/release/$APPNAME-$VER-Mac-$ARCH.dmg"
+# 文件名对外用 x86 称呼 Intel 包（内部架构名仍是 Electron 的 x64），读起来更直白
+DMG_ARCH="$ARCH"; [ "$ARCH" = "x64" ] && DMG_ARCH="x86"
+DMG="$ROOT/release/$APPNAME-$VER-Mac-$DMG_ARCH.dmg"
 ASAR="$ROOT/node_modules/.bin/asar"
 
 echo "== 打包 卜卜 ${VER}（${ARCH}） =="
@@ -182,8 +184,8 @@ clean_dmg_xattr && echo "   镜像里的签名是干净的（无 FinderInfo 碎�
 
 echo "   产物 $(du -h "$DMG" | cut -f1)  $DMG"
 
-# 7) 同步到 Gitee 工程目录（固定名 bubu-pet-mac.dmg，不带版本号）
-#    跟移动端的 bubu-pet.apk 对齐：覆盖同一个文件，下载地址永远不变。
+# 7) 同步到 Gitee 工程 Releases/ 目录（固定名 bubu-pet-mac-arm64.dmg / -x86.dmg，不带版本号）
+#    跟移动端的 Releases/bubu-pet.apk 对齐：覆盖同一个文件，下载地址永远不变。
 #    没令牌 / 没网 / 设了 SYNC_SKIP=1 就跳过，不影响打包结果。
 #    注意：Gitee 对大于阈值的大文件 raw 链接要求登录，未登录直接访问可能 403。
 python3 "$ROOT/tools/sync-mac-repo.py" "$DMG" \
